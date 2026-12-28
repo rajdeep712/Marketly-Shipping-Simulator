@@ -1,0 +1,75 @@
+import { mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import pg from 'pg';
+
+const schema = `
+CREATE TABLE IF NOT EXISTS shipments (
+  id TEXT PRIMARY KEY,
+  awb TEXT NOT NULL UNIQUE,
+  recipient_token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  details JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  pin_failures INTEGER NOT NULL DEFAULT 0,
+  pin_locked_until TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS shipments_status_created ON shipments (status, created_at DESC);
+CREATE TABLE IF NOT EXISTS scans (
+  id TEXT PRIMARY KEY,
+  shipment_id TEXT NOT NULL REFERENCES shipments(id),
+  sequence INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  location TEXT NOT NULL,
+  due_at TIMESTAMPTZ NOT NULL,
+  occurred_at TIMESTAMPTZ,
+  source TEXT NOT NULL,
+  UNIQUE (shipment_id, sequence)
+);
+CREATE INDEX IF NOT EXISTS scans_due ON scans (due_at) WHERE occurred_at IS NULL;
+CREATE TABLE IF NOT EXISTS webhook_outbox (
+  event_id TEXT PRIMARY KEY REFERENCES scans(id),
+  body TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  sent_at TIMESTAMPTZ,
+  last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS webhook_due ON webhook_outbox (next_attempt_at) WHERE sent_at IS NULL;
+`;
+
+export async function openDatabase({ url, directory = 'memory://' } = {}) {
+  if (!url) {
+    if (directory !== 'memory://') await mkdir(dirname(directory), { recursive: true });
+    const database = new PGlite(directory);
+    await database.exec(schema);
+    return database;
+  }
+
+  const pool = new pg.Pool({ connectionString: url });
+  pool.on('error', error => console.error('Idle database connection:', error.message));
+  try {
+    await pool.query(schema);
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  return {
+    query: (...args) => pool.query(...args),
+    close: () => pool.end(),
+    async transaction(run) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await run(client);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+  };
+}

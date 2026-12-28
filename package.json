@@ -1,0 +1,23 @@
+{
+  "name": "marketly-shipping-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "test": "node --test",
+    "import:pincodes": "node scripts/import-pincodes.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.15",
+    "@zxing/browser": "^0.1.5",
+    "bwip-js": "^4.8.0",
+    "csv-parse": "^7.0.3",
+    "express": "^5.1.0",
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4"
+  }
+}
