@@ -152,6 +152,7 @@ async function dashboard(directorySize) {
   let selected = new URLSearchParams(location.search).get('awb');
   let refreshId = 0;
   let lastDetail = '';
+  let warehouseBusy = false;
 
   async function refresh() {
     const current = ++refreshId;
@@ -181,8 +182,19 @@ async function dashboard(directorySize) {
       if (current !== refreshId) return;
       const snapshot = JSON.stringify(shipment);
       if (snapshot !== lastDetail && !(detail.dataset.awb === selected && detail.contains(document.activeElement) && document.activeElement.matches('input, select'))) {
+        const drafts = new Map();
+        if (detail.dataset.awb === selected) {
+          for (const form of detail.querySelectorAll('form[data-warehouse]')) {
+            drafts.set(form.dataset.warehouse, new FormData(form));
+          }
+        }
         detail.dataset.awb = selected;
         detail.innerHTML = shipmentDetail(shipment);
+        for (const form of detail.querySelectorAll('form[data-warehouse]')) {
+          for (const [name, value] of drafts.get(form.dataset.warehouse) || []) {
+            if (form.elements.namedItem(name)) form.elements.namedItem(name).value = value;
+          }
+        }
         lastDetail = snapshot;
       }
     } catch (error) {
@@ -251,6 +263,8 @@ async function dashboard(directorySize) {
     if (!form) return;
     event.preventDefault();
     const { warehouse: action, awb } = form.dataset;
+    if (warehouseBusy) return;
+    warehouseBusy = true;
     const data = Object.fromEntries(new FormData(form));
     if (data.weightGrams) data.weightGrams = Number(data.weightGrams);
     if (data.cancelSkus) data.cancelSkus = data.cancelSkus.split(',');
@@ -267,18 +281,20 @@ async function dashboard(directorySize) {
       selected = result.awb || awb;
       history.replaceState(null, '', '/?awb=' + selected);
       lastDetail = '';
-      detail.dataset.awb = '';
+      form.reset();
+      document.activeElement?.blur();
       await refresh();
     } catch (error) {
       const existing = form.querySelector('.notice') || form.appendChild(document.createElement('p'));
       existing.role = 'status';
       notice(existing, error.message);
     } finally {
+      warehouseBusy = false;
       button.disabled = false;
     }
   });
   await refresh();
-  poller = setInterval(refresh, 3000);
+  poller = setInterval(() => { if (!warehouseBusy) refresh(); }, 3000);
 }
 
 function shipmentDetail({ awb, status, details, recipient_token: token, scans }) {
