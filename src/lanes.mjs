@@ -74,11 +74,16 @@ export function quote(input, now = Date.now()) {
     throw new HttpError(422, 'This PIN pair is outside the simulated courier service area.');
   }
   const { weightGrams, lengthCm, widthCm, heightCm } = input;
-  if (![weightGrams, lengthCm, widthCm, heightCm].every(n => Number.isFinite(n) && n > 0)
-      || weightGrams > 30000 || [lengthCm, widthCm, heightCm].some(n => n > 120)) {
-    throw new HttpError(422, 'Provide a parcel up to 30 kg with dimensions from 0 to 120 cm.');
+  const dimensions = [lengthCm, widthCm, heightCm];
+  const measured = dimensions.some(n => n !== undefined && n !== null && n !== "");
+  if (!Number.isFinite(weightGrams) || weightGrams <= 0 || weightGrams > 30000) {
+    throw new HttpError(422, "Weight is required and must be greater than zero and at most 30 kg.");
   }
-  const chargeableGrams = Math.ceil(Math.max(weightGrams, lengthCm * widthCm * heightCm / 5) / 500) * 500;
+  if (measured && !dimensions.every(n => Number.isFinite(n) && n > 0 && n <= 120)) {
+    throw new HttpError(422, "Enter all three dimensions when providing parcel measurements.");
+  }
+  const volumetricGrams = measured ? lengthCm * widthCm * heightCm / 5 : 0;
+  const chargeableGrams = Math.ceil(Math.max(weightGrams, volumetricGrams) / 500) * 500;
   if (chargeableGrams > 30000) throw new HttpError(422, 'Chargeable weight exceeds 30 kg.');
 
   const local = from.district === to.district && from.state === to.state;
@@ -110,8 +115,8 @@ export function plan(route, rate, mode, now, outcome = 'typical') {
     ['PICKED_UP', origin],
     ['ORIGIN_HUB', local ? origin : from.region[1]]
   ];
-  if (!sameRegion) steps.push(['LINEHAUL', from.region[0] + ' → ' + to.region[0]]);
-  if (!local) steps.push(['DESTINATION_HUB', sameRegion ? destination : to.region[1]]);
+  if (!sameRegion) steps.push(['LINEHAUL', from.region[0] + ' → ' + to.region[0]], ['MOTHER_HUB', to.region[1]]);
+  if (!local) steps.push(['DESTINATION_HUB', destination]);
   steps.push(['OUT_FOR_DELIVERY', destination]);
 
   const draw = randomInt(100);

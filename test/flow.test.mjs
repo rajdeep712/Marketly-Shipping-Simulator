@@ -105,7 +105,7 @@ test('reopens persisted shipments and verifies scanner, labels, PIN lockout and 
       res.writeHead(204).end();
     });
     while (await deliverWebhook(db, receiver.url, secret)) { /* drain queued events */ }
-    assert.deepEqual(received.map(event => event.payload.sequence), [0, 1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(received.map(event => event.payload.sequence), [0, 1, 2, 3, 4, 5, 6, 7]);
     assert.ok(received.every(event => event.signature === event.expected));
     assert.equal(received.at(-1).payload.status, 'DELIVERED');
   } finally {

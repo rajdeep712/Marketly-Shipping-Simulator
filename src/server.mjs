@@ -1,5 +1,5 @@
 import { openDatabase } from './db.mjs';
-import { createShipping } from './shipments.mjs';
+import { createShipping, sign } from './shipments.mjs';
 import { makeApp } from './app.mjs';
 import { deliverWebhook } from './webhooks.mjs';
 
@@ -29,16 +29,20 @@ if (env.WEBHOOK_URL) {
 }
 
 const db = await openDatabase({ url: env.DATABASE_URL, directory: env.DATA_DIR || '.data/postgres' });
-const shipping = createShipping(db, { secret: env.APP_SECRET, webhookEnabled: Boolean(env.WEBHOOK_URL) });
-const app = makeApp({ db, shipping, secret: env.APP_SECRET, password: env.OPERATOR_PASSWORD, baseUrl: publicUrl.origin });
+const demoHookSecret = !env.WEBHOOK_URL && env.DEMO_WEBHOOK_RECEIVER !== 'false'
+  ? sign(env.APP_SECRET, 'local-demo-webhook') : undefined;
+const hookUrl = env.WEBHOOK_URL || (demoHookSecret && 'http://127.0.0.1:' + port + '/hooks/demo-shipping');
+const hookSecret = env.WEBHOOK_SECRET || demoHookSecret;
+const shipping = createShipping(db, { secret: env.APP_SECRET, webhookEnabled: Boolean(hookUrl) });
+const app = makeApp({ db, shipping, secret: env.APP_SECRET, password: env.OPERATOR_PASSWORD, baseUrl: publicUrl.origin, demoHookSecret });
 const server = app.listen(port, '0.0.0.0', () => console.log('Courier simulator listening on port ' + port));
 
 let pending = null;
 async function work() {
   await shipping.runDue();
-  if (env.WEBHOOK_URL) {
+  if (hookUrl) {
     for (let i = 0; i < 10 && !stopping; i++) {
-      if (!await deliverWebhook(db, env.WEBHOOK_URL, env.WEBHOOK_SECRET)) break;
+      if (!await deliverWebhook(db, hookUrl, hookSecret)) break;
     }
   }
 }

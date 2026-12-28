@@ -12,7 +12,7 @@ const sessionAge = 12 * 3600;
 const digest = value => createHash('sha256').update(value).digest();
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b));
 
-export function makeApp({ shipping, db, password, secret, baseUrl }) {
+export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecret }) {
   const app = express();
   const loginWindows = new Map();
   const secure = baseUrl.startsWith('https:');
@@ -28,6 +28,29 @@ export function makeApp({ shipping, db, password, secret, baseUrl }) {
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     });
     next();
+  });
+  app.post('/hooks/demo-shipping', express.raw({ type: 'application/json', limit: '12kb' }), async (req, res) => {
+    if (!demoHookSecret) throw new HttpError(404, 'Demo webhook receiver disabled.');
+    const timestamp = req.get('x-shipping-timestamp') || '';
+    const signature = req.get('x-shipping-signature') || '';
+    const body = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+    if (!/^\d{10}$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
+        || !equal(signature, sign(demoHookSecret, timestamp + '.' + body))) {
+      throw new HttpError(401, 'Invalid webhook signature or timestamp.');
+    }
+    let event;
+    try { event = JSON.parse(body); } catch { throw new HttpError(400, 'Invalid webhook payload.'); }
+    if (!event || typeof event.eventId !== 'string' || event.eventId !== req.get('x-shipping-event-id')) {
+      throw new HttpError(400, 'Missing or invalid event ID.');
+    }
+    const result = await db.query('INSERT INTO webhook_inbox (id, body) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING id', [event.eventId, event]);
+    console.log(JSON.stringify({ webhook: result.rows.length ? 'received' : 'duplicate', eventId: event.eventId,
+      awb: event.awb, status: event.status, sequence: event.sequence }));
+    res.sendStatus(204);
+  });
+  app.get('/api/webhook-log', auth, async (req, res) => {
+    const { rows } = await db.query("SELECT id, body, received_at FROM webhook_inbox ORDER BY received_at DESC LIMIT 200");
+    res.json(rows);
   });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -57,7 +80,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl }) {
     await db.query('SELECT 1');
     res.json({ ok: true });
   });
-  app.get('/api/session', (req, res) => res.json({ authenticated: authenticated(req), directorySize }));
+  app.get('/api/session', (req, res) => res.json({ authenticated: authenticated(req), directorySize, warehouseDemo: true }));
   app.post('/api/login', (req, res) => {
     const now = Date.now();
     for (const [address, window] of loginWindows) {
@@ -96,6 +119,18 @@ export function makeApp({ shipping, db, password, secret, baseUrl }) {
   app.post('/api/shipments', auth, async (req, res) => {
     res.status(201).json({ awb: await shipping.book(req.body ?? {}) });
   });
+  app.post('/api/demo-cart', auth, async (req, res) => res.status(201).json(await shipping.demoCart(req.body ?? {})));
+  app.post('/api/shipments/:awb/warehouse/:action', auth, async (req, res) => {
+    res.json(await shipping.operate(req.params.awb, req.params.action, req.body ?? {}));
+  });
+  app.post('/api/manifests', auth, async (req, res) => res.status(201).json(await shipping.manifest(req.body?.awbs)));
+  app.get('/api/manifests/:id', auth, async (req, res) => res.json(await shipping.getManifest(req.params.id)));
+  app.get('/api/manifests/:id/barcode', auth, async (req, res) => {
+    const { id } = await shipping.getManifest(req.params.id);
+    res.type('png').send(await bwipjs.toBuffer({ bcid: 'code128', text: id, scale: 3, height: 14, paddingwidth: 10 }));
+  });
+  app.post('/api/manifests/:id/pickup', auth, async (req, res) => res.json(await shipping.pickup(req.params.id, req.body?.pin)));
+  app.get('/api/returns/:code', auth, async (req, res) => res.json({ awb: await shipping.scanLookup(req.params.code) }));
   app.get('/api/shipments/:awb', auth, async (req, res) => {
     res.json(await shipping.get(req.params.awb));
   });
@@ -108,17 +143,25 @@ export function makeApp({ shipping, db, password, secret, baseUrl }) {
     res.type('png').send(await QRCode.toBuffer(baseUrl + '/scan', { width: 240, margin: 2 }));
   });
   app.get('/api/shipments/:awb/qr', auth, async (req, res) => {
-    const { awb } = await shipping.get(req.params.awb);
-    res.type('png').send(await QRCode.toBuffer(baseUrl + '/scan?awb=' + awb, { width: 240, margin: 3 }));
+    const { awb, details, status } = await shipping.get(req.params.awb);
+    if (!/^MKS/.test(awb) || ['CONFIRMED','PACKING'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
+    const params = new URLSearchParams({ awb: req.query.return ? details.returnAwb : awb,
+      order: details.orderReference, seller: details.sellerReference, pin: req.query.return ? details.from.pin : details.to.pin,
+      codPaise: details.payment === 'COD' ? String(details.lines.reduce((sum, line) => sum + line.quantity * line.unitPaise, 0)) : '0' });
+    if (req.query.return && !details.returnAwb) throw new HttpError(404, 'No return AWB.');
+    res.type('png').send(await QRCode.toBuffer(baseUrl + '/scan?' + params, { width: 300, margin: 3 }));
   });
   app.get('/api/shipments/:awb/barcode', auth, async (req, res) => {
-    const { awb } = await shipping.get(req.params.awb);
-    res.type('png').send(await bwipjs.toBuffer({ bcid: 'code128', text: awb, scale: 3, height: 16, paddingwidth: 10 }));
+    const { awb, details, status } = await shipping.get(req.params.awb);
+    if (!/^MKS/.test(awb) || ['CONFIRMED','PACKING'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
+    const value = req.query.return ? details.returnAwb : req.query.order ? details.orderReference : awb;
+    if (!value) throw new HttpError(404, 'Barcode reference unavailable.');
+    res.type('png').send(await bwipjs.toBuffer({ bcid: 'code128', text: value, scale: 3, height: 16, paddingwidth: 10 }));
   });
 
   app.get('/vendor/zxing.js', (req, res) => res.sendFile(scanner));
   app.use(express.static(assets, { index: false }));
-  app.get(['/', '/scan', '/label/:awb', '/recipient/:token'], (req, res) => {
+  app.get(['/', '/scan', '/label/:awb', '/recipient/:token', '/manifest/:id', '/invoice/:awb', '/pick-list'], (req, res) => {
     res.set('Cache-Control', 'no-store').sendFile(assets + 'index.html');
   });
   app.use((req, res) => res.status(404).json({ error: 'Page or endpoint not found.' }));

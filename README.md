@@ -31,13 +31,12 @@ The bundled postal directory requires no API key. Courier accounts, GSTIN, SMS, 
 
 ## Walk through a shipment
 
-1. Sign in to the dispatch desk. Open **New shipment**, enter an order reference, and use pickup `560001` and destination `110001` to try an interregional lane. **Get rates** shows service prices and promised dates. Weight and dimensions determine the billable slab. Use **Accelerated demo** for scans spaced 3.5 seconds apart or **Real time (IST)** for the pickup cutoff and business-day timetable. Regional sorting facilities and tariffs are simulated.
-2. Open the shipment, select **Print label**, and choose a 4×6 paper size or print to PDF. The page includes a parcel QR and Code 128 AWB. Select **Demo recipient link** and open it separately. Treat that bearer link as private demo data. The recipient PIN appears after the out-for-delivery scan.
-3. Use **Open on phone** to open the scanner page on a phone that can reach the configured HTTPS origin. Sign in with the operator password on the phone, select **Start rear camera**, allow camera access, and point at the parcel label. You can also scan the parcel QR from the phone's standard camera or type the AWB into the web scanner.
-4. Enter the recipient PIN in the courier scanner and tap **Mark delivered**. The dashboard refreshes every three seconds. Five incorrect guesses cause a ten-minute lockout. The recipient PIN becomes unavailable after delivery.
-5. Restart the app during a demo to verify recovery. The persisted worker processes overdue scans in shipment order and never completes delivery automatically. When webhooks are enabled, the dashboard shows outgoing event status and retry errors.
-
-The initial standalone flow starts automation when an operator books the parcel. Seller acceptance, packing QC, pickup manifests, RTO/returns, live payments, and live buyer notifications are future integration work. Use synthetic names and addresses in the simulator.
+1. In **New shipment**, enter a cart reference and mandatory weight. Leave all dimensions blank to quote by actual weight, or enter all three. Select **Split demo cart** to produce two seller orders. **Create new seller order** creates one order.
+2. Select a seller order and **Accept order**. Start packing, print the consolidated pick list, and scan each SKU or EAN. Enter separate bag and seal IDs, then generate the label. The warehouse fixtures use simulated stock and product data.
+3. Batch ready shipments from the same seller, pickup PIN and service into a manifest. Scan each AWB, or scan the parcel QR on the mobile courier screen and select **Verify pickup scan**. Open the printed manifest view for the simulator's pickup OTP and confirm handover.
+4. In accelerated mode the worker emits successive hub checkpoints about every 3.5 seconds. For delivery, read the code from **Demo recipient link** and enter it on the scan screen. Use **Record failed delivery** on three delivery attempts to start RTO, or **Simulate buyer return** after delivery. At return intake scan the return AWB and original seal. QC pass restores demo stock once.
+5. **Webhook log** shows signed HTTP receipts. With no external webhook URL, the worker sends to its own demo receiver over loopback. Set DEMO_WEBHOOK_RECEIVER=false to disable it. Setting WEBHOOK_URL and WEBHOOK_SECRET switches the destination to an external receiver. Marketly integration is a later phase.
+6. Acknowledge document scope: The label and manifest print from the browser. The sample invoice shows HSN and a sample tax breakup. Marketly issues the actual GST invoice and handles any applicable signing. The COD badge is a simulation and no payment is collected.
 
 ## Deploy
 

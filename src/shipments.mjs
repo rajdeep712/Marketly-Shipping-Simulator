@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { HttpError, plan, quote } from './lanes.mjs';
+import { demoLines, warehouse } from './warehouse.mjs';
 
 function identifier(bytes = 16) {
   return randomBytes(bytes).toString('hex');
@@ -22,7 +23,7 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
       eventType: 'shipment.' + scan.status.toLowerCase(),
       sequence: scan.sequence,
       shipmentId: shipment.id,
-      awb: shipment.awb,
+      awb: shipment.awb.startsWith('NEW') ? null : shipment.awb,
       orderReference: shipment.details.orderReference,
       sellerReference: shipment.details.sellerReference,
       status: scan.status,
@@ -43,8 +44,9 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
     if (occurredAt) await emit(tx, shipment, scan);
   }
 
-  return {
-    async book(input, now = Date.now()) {
+  const ops = warehouse(db, addScan, id => String(BigInt('0x' + sign(secret, 'pickup:' + id)) % 10000n).padStart(4, '0'));
+
+  async function book(input, now = Date.now(), transaction) {
       const route = quote(input, now);
       const rate = route.rates.find(option => option.service === input.service);
       const { mode } = input;
@@ -57,26 +59,49 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
       if (!orderReference) throw new HttpError(422, 'Enter an order reference.');
       const { timeline, eta } = plan(route, rate, mode, now, outcome);
       const bookedAt = new Date(now);
+      const initial = input.warehouse ? 'NEW' : 'BOOKED';
       const details = {
         orderReference, sellerReference: clean(input.sellerReference),
         recipientName: clean(input.recipientName) || 'Demo recipient',
+        maskedPhone: typeof input.recipientPhone === 'string' && /^\d{10}$/.test(input.recipientPhone) ? '******' + input.recipientPhone.slice(-4) : null,
         destinationAddress: clean(input.destinationAddress, 220),
         originAddress: clean(input.originAddress, 220),
         from: { pin: route.from.pin, district: route.from.district, state: route.from.state },
         to: { pin: route.to.pin, district: route.to.district, state: route.to.state },
         service: rate.service, mode, amountPaise: rate.amountPaise, chargeableGrams: route.chargeableGrams,
-        promisedAt: rate.promiseAt, eta, routingCode: route.to.region[0] + '/' + route.to.pin.slice(0, 3)
+        warehouse: Boolean(input.warehouse), outcome, payment: input.payment === 'COD' ? 'COD' : 'PREPAID',
+        cartReference: clean(input.cartReference),
+        parcel: { weightGrams: input.weightGrams, lengthCm: input.lengthCm, widthCm: input.widthCm, heightCm: input.heightCm },
+        lines: input.warehouse ? demoLines.map((line, index) => ({ ...line, stock: input.stockShortage && !index ? 0 : line.stock, scanned: 0 })) : [],
+        promisedAt: rate.promiseAt, eta: input.warehouse ? null : eta, routingCode: route.to.region[0] + '/' + route.to.pin.slice(0, 3)
       };
-      return db.transaction(async tx => {
+      const create = async tx => {
         const { rows: [shipment] } = await tx.query(`
           INSERT INTO shipments (id, awb, recipient_token, status, details, created_at)
-          VALUES ($1,$2,$3,'BOOKED',$4,$5) RETURNING *
-        `, [identifier(), 'MKS' + identifier(6).toUpperCase(), identifier(24), details, bookedAt]);
-        await addScan(tx, shipment, 0, 'BOOKED', details.from.district, bookedAt, bookedAt, 'operator');
-        for (const [index, step] of timeline.entries()) {
+          VALUES ($1,$2,$3,$4,$5,$6) RETURNING *
+        `, [identifier(), (input.warehouse ? 'NEW' : 'MKS') + identifier(6).toUpperCase(), identifier(24), initial, details, bookedAt]);
+        await addScan(tx, shipment, 0, initial, details.from.district, bookedAt, bookedAt, 'operator');
+        for (const [index, step] of (input.warehouse ? [] : timeline).entries()) {
           await addScan(tx, shipment, index + 1, step.status, step.location, step.time, null, 'worker');
         }
         return shipment.awb;
+      };
+      return transaction ? create(transaction) : db.transaction(create);
+  }
+
+  return {
+    ...ops, book,
+    async demoCart(input) {
+      const cartReference = clean(input.orderReference);
+      if (!cartReference) throw new HttpError(422, 'Enter a cart reference.');
+      return db.transaction(async tx => {
+        const awbs = [];
+        for (const [index, originPin] of ['560001', '400001'].entries()) {
+          const sellerReference = 'DEMO-SELLER-' + (index + 1);
+          awbs.push(await book({ ...input, originPin, orderReference: cartReference + '-' + (index + 1),
+            sellerReference, cartReference, warehouse: true }, Date.now(), tx));
+        }
+        return { cartReference, awbs };
       });
     },
 

@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS shipments (
   pin_locked_until TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS shipments_status_created ON shipments (status, created_at DESC);
+CREATE TABLE IF NOT EXISTS warehouse_tags (id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL REFERENCES shipments(id));
+CREATE TABLE IF NOT EXISTS webhook_inbox (id TEXT PRIMARY KEY, body JSONB NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS scans (
   id TEXT PRIMARY KEY,
   shipment_id TEXT NOT NULL REFERENCES shipments(id),

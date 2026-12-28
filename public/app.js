@@ -1,7 +1,11 @@
+import { warehouseControls, invoice } from './warehouse.js';
 const root = document.querySelector('#app');
 const path = location.pathname;
-const awbPattern = /^MKS[A-F0-9]{12}$/;
+const awbPattern = /^MK[SR][A-F0-9]{12}$/;
 const labels = {
+  NEW: 'New', CONFIRMED: 'Confirmed', PACKING: 'Packing', READY_TO_SHIP: 'Ready to ship', MANIFESTED: 'Manifested',
+  MOTHER_HUB: 'Mother hub', DELIVERY_FAILED: 'Delivery failed', RTO: 'RTO', RETURN_REQUESTED: 'Return requested',
+  RETURN_AT_ORIGIN: 'Return at origin', RETURNED: 'Returned', CANCELLED: 'Cancelled',
   BOOKED: 'Booked', PICKED_UP: 'Picked up', ORIGIN_HUB: 'Origin hub', LINEHAUL: 'In transit',
   DESTINATION_HUB: 'Destination hub', OUT_FOR_DELIVERY: 'Out for delivery', DELIVERED: 'Delivered'
 };
@@ -95,25 +99,25 @@ function bookingForm() {
         <label>Pickup pincode<input name="originPin" value="560001" inputmode="numeric" pattern="[0-9]{6}" required></label>
         <label>Delivery pincode<input name="destinationPin" value="110001" inputmode="numeric" pattern="[0-9]{6}" required></label>
         <label>Weight (g)<input type="number" name="weightGrams" value="500" min="1" max="30000" required></label>
-        <label>Recipient name<input name="recipientName" maxlength="120"></label>
-        <div class="dimensions"><label>Length (cm)<input type="number" name="lengthCm" value="20" min="0.1" max="120" step="0.1" required></label>
-        <label>Width (cm)<input type="number" name="widthCm" value="15" min="0.1" max="120" step="0.1" required></label>
-        <label>Height (cm)<input type="number" name="heightCm" value="10" min="0.1" max="120" step="0.1" required></label></div>
+        <label>Recipient name<input name="recipientName" maxlength="120"></label><label>Recipient phone (optional)<input name="recipientPhone" inputmode="numeric" pattern="[0-9]{10}"></label>
+        <div class="dimensions"><label>Length (cm)<input type="number" name="lengthCm" min="0.1" max="120" step="0.1"></label>
+        <label>Width (cm)<input type="number" name="widthCm" min="0.1" max="120" step="0.1"></label>
+        <label>Height (cm)<input type="number" name="heightCm" min="0.1" max="120" step="0.1"></label></div>
         <label>Pickup / RTO address<input name="originAddress" maxlength="220"></label>
         <label>Delivery address<input name="destinationAddress" maxlength="220"></label>
-        <label>Service<select name="service"><option value="standard">Standard</option><option value="express">Express</option></select></label>
+        <label>Payment (simulated)<select name="payment"><option>PREPAID</option><option>COD</option></select></label><label>Service<select name="service"><option value="standard">Standard</option><option value="express">Express</option></select></label>
         <label>Simulation clock<select name="mode"><option value="demo">Accelerated demo</option><option value="real-time">Real time (IST)</option></select></label>
         <label>Delivery scenario<select name="outcome"><option value="typical">Typical mix</option><option value="early">Early</option><option value="on-time">On time</option><option value="late">Delayed</option></select></label>
       </div>
       <div id="quote-result" class="quote-result" aria-live="polite"></div>
       <p class="notice" role="status" hidden></p>
-      <div class="form-actions"><button type="button" id="quote" class="secondary">Get rates</button><button class="primary">Book shipment</button></div>
+      <div class="form-actions"><button type="button" id="quote" class="secondary">Get rates</button><button class="secondary" name="split" value="1">Split demo cart</button><button class="primary">Create new seller order</button></div>
     </form></dialog>`;
 }
 
 function readBooking(form) {
   const data = Object.fromEntries(new FormData(form));
-  for (const key of ['weightGrams', 'lengthCm', 'widthCm', 'heightCm']) data[key] = Number(data[key]);
+  for (const key of ['weightGrams', 'lengthCm', 'widthCm', 'heightCm']) data[key] = data[key] === '' ? undefined : Number(data[key]);
   return data;
 }
 
@@ -121,7 +125,7 @@ async function dashboard(directorySize) {
   shell(`<main class="desk">
     <section class="intro"><div><p class="eyebrow">Courier sandbox</p><h1>Dispatch desk</h1>
       <p class="muted">Monitor simulated shipments across India.</p></div>
-      <div class="actions"><button class="secondary" id="phone">Open on phone</button><button class="primary" id="new">+ New shipment</button></div>
+      <div class="actions"><a href="/pick-list" target="_blank" rel="noopener">Print pick list</a><a href="/api/webhook-log" target="_blank" rel="noopener">Webhook log</a><button class="secondary" id="phone">Open on phone</button><button class="primary" id="new">+ New shipment</button></div>
     </section>
     <section class="metrics" id="metrics" aria-label="Shipment counts"></section>
     <div class="workspace">
@@ -157,7 +161,7 @@ async function dashboard(directorySize) {
       if (current !== refreshId) return;
       notice(errorBox, '');
       const counts = Object.fromEntries(totals.map(item => [item.status, item.count]));
-      const inTransit = ['PICKED_UP', 'ORIGIN_HUB', 'LINEHAUL', 'DESTINATION_HUB']
+      const inTransit = ['PICKED_UP', 'ORIGIN_HUB', 'LINEHAUL', 'MOTHER_HUB', 'DESTINATION_HUB']
         .reduce((sum, status) => sum + (counts[status] || 0), 0);
       document.querySelector('#metrics').innerHTML = [
         ['Total shipments', totals.reduce((sum, item) => sum + item.count, 0)],
@@ -176,7 +180,8 @@ async function dashboard(directorySize) {
       const shipment = await api('/api/shipments/' + encodeURIComponent(selected));
       if (current !== refreshId) return;
       const snapshot = JSON.stringify(shipment);
-      if (snapshot !== lastDetail) {
+      if (snapshot !== lastDetail && !(detail.dataset.awb === selected && detail.contains(document.activeElement) && document.activeElement.matches('input, select'))) {
+        detail.dataset.awb = selected;
         detail.innerHTML = shipmentDetail(shipment);
         lastDetail = snapshot;
       }
@@ -225,7 +230,9 @@ async function dashboard(directorySize) {
     const button = event.submitter;
     button.disabled = true;
     try {
-      const { awb } = await api('/api/shipments', readBooking(form));
+      const data = { ...readBooking(form), warehouse: true };
+      const result = await api(button.name === 'split' ? '/api/demo-cart' : '/api/shipments', data);
+      const awb = result.awb || result.awbs[0];
       booking.close();
       form.reset();
       quoteResult.replaceChildren();
@@ -239,6 +246,37 @@ async function dashboard(directorySize) {
       button.disabled = false;
     }
   };
+  detail.addEventListener('submit', async event => {
+    const form = event.target.closest('form[data-warehouse]');
+    if (!form) return;
+    event.preventDefault();
+    const { warehouse: action, awb } = form.dataset;
+    const data = Object.fromEntries(new FormData(form));
+    if (data.weightGrams) data.weightGrams = Number(data.weightGrams);
+    if (data.cancelSkus) data.cancelSkus = data.cancelSkus.split(',');
+    const button = event.submitter;
+    button.disabled = true;
+    try {
+      let result;
+      if (action === 'manifest') {
+        result = await api('/api/manifests', { awbs: data.awbs.trim().toUpperCase().split(/[ ,]+/) });
+      } else if (action === 'pickup') {
+        const shipment = await api('/api/shipments/' + awb);
+        result = await api('/api/manifests/' + shipment.details.manifestId + '/pickup', data);
+      } else result = await api('/api/shipments/' + awb + '/warehouse/' + action, data);
+      selected = result.awb || awb;
+      history.replaceState(null, '', '/?awb=' + selected);
+      lastDetail = '';
+      detail.dataset.awb = '';
+      await refresh();
+    } catch (error) {
+      const existing = form.querySelector('.notice') || form.appendChild(document.createElement('p'));
+      existing.role = 'status';
+      notice(existing, error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
   await refresh();
   poller = setInterval(refresh, 3000);
 }
@@ -249,9 +287,10 @@ function shipmentDetail({ awb, status, details, recipient_token: token, scans })
     <p class="muted">${esc(details.orderReference)} · ${esc(details.service)} · ${money(details.amountPaise)} · ${details.chargeableGrams} g</p>
     <div class="dates"><div><small>Original promise</small><strong>${time(details.promisedAt)}</strong></div>
       <div><small>${details.mode === 'demo' ? 'Demo ETA' : 'Current ETA'}</small><strong>${time(details.eta)}</strong></div></div>
-    <div class="quick-links"><a href="/label/${esc(awb)}" target="_blank" rel="noopener">Print label</a>
+    ${!details.warehouse || !['NEW','CONFIRMED','PACKING','CANCELLED'].includes(status) ? `<div class="quick-links"><a href="/label/${esc(awb)}" target="_blank" rel="noopener">Print label</a>
       <a href="/recipient/${esc(token)}" target="_blank" rel="noopener">Demo recipient link</a>
-      <a href="/scan?awb=${esc(awb)}">Courier view</a></div>
+      <a href="/scan?awb=${esc(awb)}">Courier view</a></div>` : ''}
+    ${warehouseControls({ awb, status, details }, esc)}
     <h3>Tracking timeline</h3>
     <ol class="timeline">${scans.slice().reverse().map(scan => `
       <li class="${scan.occurred_at ? 'recorded' : ''}">
@@ -319,14 +358,26 @@ async function scannerPage() {
     form.elements.awb.value = awb;
     notice(errorBox, '');
     try {
-      const { status, details } = await api('/api/shipments/' + awb);
+      const shipmentAwb = awb.startsWith('MKR') ? (await api('/api/returns/' + awb)).awb : awb;
+      const { status, details } = await api('/api/shipments/' + shipmentAwb);
       if (current !== resultCounter || !delivery.isConnected) return;
       delivery.innerHTML = `<section class="delivery-card"><div class="section-head"><h2>${esc(awb)}</h2>${pill(status)}</div>
         <p>${esc(details.recipientName)} · ${esc(details.to.district)} ${esc(details.to.pin)}</p>
         ${status === 'OUT_FOR_DELIVERY' ? `<form id="deliver">
           <label>Recipient’s Delivery PIN<input name="pin" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required></label>
           <button class="primary">Mark delivered</button></form>`
-          : status === 'DELIVERED' ? '<p>Delivery has been recorded.</p>' : '<p>Delivery confirmation opens after the last-mile dispatch scan.</p>'}</section>`;
+          : status === 'MANIFESTED' ? '<button class="primary" id="courier-scan-out">Verify pickup scan</button>' : status === 'RETURN_AT_ORIGIN' ? '<p>Open the <a href="/?awb=' + shipmentAwb + '">warehouse QC view</a> to inspect the return.</p>' : status === 'DELIVERED' ? '<p>Delivery has been recorded.</p>' : '<p>Delivery confirmation opens after the last-mile dispatch scan.</p>'}</section>`;
+      document.querySelector('#courier-scan-out')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await api('/api/shipments/' + shipmentAwb + '/warehouse/scan-out', { code: awb });
+          notice(errorBox, 'Parcel verified on the pickup manifest.', 'success');
+        } catch (error) {
+          notice(errorBox, error.message);
+          button.disabled = false;
+        }
+      });
       document.querySelector('#deliver')?.addEventListener('submit', async event => {
         event.preventDefault();
         const button = event.submitter;
@@ -413,19 +464,51 @@ async function recipientPage() {
 async function labelPage() {
   const awb = path.split('/').at(-1).toUpperCase();
   if (!awbPattern.test(awb)) throw new Error('Invalid AWB.');
-  const { details } = await api('/api/shipments/' + awb);
+  const { details, status } = await api('/api/shipments/' + awb);
+  if (['NEW','CONFIRMED','PACKING','CANCELLED'].includes(status)) throw new Error('Finish packing to print the label.');
+  const returning = new URLSearchParams(location.search).has('return');
+  const labelAwb = returning ? details.returnAwb : awb;
+  const suffix = returning ? '?return=1' : '';
+  if (!labelAwb) throw new Error('No return label is available.');
   root.innerHTML = `<main class="label-view">
     <section class="label">
       <header><h1>Marketly Shipping</h1><p>SIMULATED LABEL · ${esc(details.routingCode)}</p></header>
-      <p><strong>${esc(details.service.toUpperCase())}</strong> · ${details.chargeableGrams} g</p>
-      <div class="barcode"><img src="/api/shipments/${awb}/barcode" alt="Code 128 barcode for ${awb}"><strong>${awb}</strong></div>
-      <div class="label-address"><strong>Deliver to</strong><br>${esc(details.recipientName)}<br>
-        ${esc(details.destinationAddress)}<br>${esc(details.to.district)}, ${esc(details.to.state)} ${esc(details.to.pin)}</div>
+      <p><strong>${esc(details.service.toUpperCase())}</strong> · ${details.chargeableGrams} g · ${returning ? 'RETURN' : details.payment === 'COD' ? 'COD ' + money(details.lines.reduce((sum, line) => sum + line.unitPaise * line.quantity, 0)) : 'PREPAID'}</p>
+      <div class="barcode"><img src="/api/shipments/${awb}/barcode${suffix}" alt="Code 128 barcode for ${labelAwb}"><strong>${esc(labelAwb)}</strong></div>
+      <div class="label-address"><strong>Deliver to</strong><br>${esc(returning ? details.sellerReference : details.recipientName)}<br>
+        ${esc(returning ? details.originAddress : details.destinationAddress)}<br>${esc((returning ? details.from : details.to).district)}, ${esc((returning ? details.from : details.to).state)} ${esc((returning ? details.from : details.to).pin)}
+        ${!returning && details.maskedPhone ? "<br>" + esc(details.maskedPhone) : ""}</div>
       <div class="label-address"><strong>Return to origin</strong><br>${esc(details.originAddress)}<br>
         ${esc(details.from.district)}, ${esc(details.from.state)} ${esc(details.from.pin)}</div>
-      <div class="label-footer"><img src="/api/shipments/${awb}/qr" alt="Shipment QR"><p>ORDER<br><strong>${esc(details.orderReference)}</strong></p></div>
+      <div class="label-footer"><img src="/api/shipments/${awb}/qr${suffix}" alt="Shipment QR"><p>ORDER<br><strong>${esc(details.orderReference)}</strong></p></div>
     </section><button id="print" class="primary">Print 4×6 label</button>
   </main>`;
+  document.querySelector('#print').onclick = () => window.print();
+}
+
+async function warehousePrint() {
+  const ref = path.split('/').at(-1);
+  let content;
+  if (path.startsWith('/invoice/')) {
+    const shipment = await api('/api/shipments/' + ref);
+    if (['NEW','CONFIRMED','PACKING','CANCELLED'].includes(shipment.status)) throw new Error('Finish packing before printing.');
+    content = invoice(shipment, esc, money);
+  } else if (path.startsWith('/manifest/')) {
+    const manifest = await api('/api/manifests/' + ref);
+    content = '<h1>Pickup manifest</h1><p>' + esc(manifest.id) + '</p><img src="/api/manifests/'
+      + esc(manifest.id) + '/barcode" alt="Manifest Code 128 barcode"><ul>'
+      + manifest.awbs.map(awb => '<li>' + esc(awb) + '</li>').join('') + '</ul>'
+      + (manifest.pickupCode ? '<p class="screen-only">Demo courier pickup OTP: <b>' + esc(manifest.pickupCode) + '</b></p>' : '');
+  } else {
+    const { rows } = await api('/api/shipments?status=PACKING');
+    const lines = rows.flatMap(row => (row.details.lines || []).map(line => ({ ...line, awb: row.awb })))
+      .sort((a,b) => a.bin.localeCompare(b.bin) || a.sku.localeCompare(b.sku));
+    content = '<h1>Consolidated pick list</h1><ol>' + lines.map(line => '<li>' + esc(line.bin) + ' · '
+      + esc(line.sku) + ' · ' + esc(line.variant) + ' · Qty ' + line.quantity + ' · ' + esc(line.awb) + '</li>').join('')
+      + '</ol>' + (!lines.length ? '<p>No shipments are in packing.</p>' : '');
+  }
+  root.innerHTML = '<main class="narrow document-print"><section class="panel">' + content
+    + '<button class="primary screen-only" id="print">Print</button></section></main>';
   document.querySelector('#print').onclick = () => window.print();
 }
 
@@ -436,6 +519,7 @@ async function boot() {
   if (!session.authenticated) return showLogin();
   if (path === '/scan') return scannerPage();
   if (path.startsWith('/label/')) return labelPage();
+  if (path === '/pick-list' || /^\/(manifest|invoice)\//.test(path)) return warehousePrint();
   return dashboard(session.directorySize);
 }
 

@@ -127,3 +127,10 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 650; }
   .label { border: 0; }
   #print { display: none; }
 }
+
+.warehouse { margin: 16px 0; border-top: 1px solid var(--line); }
+.warehouse form, .document-print .panel { display: grid; gap: 8px; margin: 12px 0; }
+.warehouse ul { padding-left: 18px; font-size: 13px; }
+.document-print { page: warehouse-document; }
+@page warehouse-document { size: A4; margin: 14mm; }
+@media print { .screen-only { display:none; } .document-print { width:100%; max-width:none; padding:0; } .document-print .panel { border:0; } }
