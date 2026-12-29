@@ -37,7 +37,7 @@ export function createRoadDistance({
     if (isPublic) {
       const now = Date.now();
       const startAt = Math.max(now, nextPublicRequest);
-      if (startAt - now > 3000) return { reason: 'ROUTING_UNAVAILABLE' };
+      if (startAt - now > 5000) return { reason: 'ROUTING_UNAVAILABLE' };
       nextPublicRequest = startAt + 1050;
       if (startAt > now) await new Promise(resolve => setTimeout(resolve, startAt - now));
     }

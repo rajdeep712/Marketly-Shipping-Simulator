@@ -12,7 +12,7 @@ const sessionAge = 12 * 3600;
 const digest = value => createHash('sha256').update(value).digest();
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b));
 
-export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecret, quoteRoute = quote }) {
+export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecret, quoteRoute = quote, quoteApiToken = process.env.SHIPPING_SIMULATOR_API_TOKEN }) {
   const app = express();
   const loginWindows = new Map();
   const secure = baseUrl.startsWith('https:');
@@ -78,6 +78,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
   app.get('/healthz', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.set('X-Simulator-Rate-Version', 'distance-v3');
+    res.set('X-Simulator-Quote-Auth', 'service-token');
     await db.query('SELECT 1');
     res.json({ ok: true });
   });
@@ -109,7 +110,12 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     const { region, ...address } = pincode(req.params.pin);
     res.json(address);
   });
-  app.post('/api/quotes', auth, async (req, res) => {
+  const quoteAuth = (req, res, next) => {
+    const candidate = req.get('authorization');
+    if (quoteApiToken && quoteApiToken.length >= 32 && candidate && equal(candidate, 'Bearer ' + quoteApiToken)) return next();
+    return auth(req, res, next);
+  };
+  app.post('/api/quotes', quoteAuth, async (req, res) => {
     const { from, to, chargeableGrams, rates, unavailableServices } = await quoteRoute(req.body ?? {});
     res.json({ from: { district: from.district, state: from.state }, to: { district: to.district, state: to.state },
       chargeableGrams, rates, unavailableServices,

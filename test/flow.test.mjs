@@ -68,8 +68,16 @@ test('reopens persisted shipments and verifies scanner, labels, PIN lockout and 
     const { pin } = await shipping.recipient(shipment.recipient_token);
     assert.match(pin, /^\d{6}$/);
 
-    const app = makeApp({ shipping, db, quoteRoute, secret, password, baseUrl: 'https://shipping.example.test' });
+    const quoteApiToken = 'isolated-integration-secret-32-characters';
+    const app = makeApp({ shipping, db, quoteRoute, quoteApiToken, secret, password, baseUrl: 'https://shipping.example.test' });
     web = await listen(app);
+    const requestQuote = (token, path = '/api/quotes') => fetch(web.url + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(request)
+    });
+    assert.equal((await requestQuote('incorrect')).status, 401);
+    assert.equal((await requestQuote(quoteApiToken)).status, 200);
+    assert.equal((await requestQuote(quoteApiToken, '/api/shipments')).status, 401);
     const post = (url, data, cookie) => fetch(web.url + url, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
       body: JSON.stringify(data)
