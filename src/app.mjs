@@ -77,7 +77,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
 
   app.get('/healthz', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.set('X-Simulator-Rate-Version', 'distance-v2');
+    res.set('X-Simulator-Rate-Version', 'distance-v3');
     await db.query('SELECT 1');
     res.json({ ok: true });
   });

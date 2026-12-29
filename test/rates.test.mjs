@@ -86,3 +86,24 @@ test('coalesces road queries and reports unavailable Standard while Express stay
   });
   assert.deepEqual(express.rates.map(rate => rate.service), ['express']);
 });
+
+test('offers only Standard on eligible small-state lanes and rejects direct Express', async () => {
+  const intrastate = { ...metro, originPin: '799120', destinationPin: '799001' };
+  const quoteResult = await quote(intrastate, monday, { roadDistance });
+  assert.deepEqual(quoteResult.rates.map(rate => rate.service), ['standard']);
+  assert.equal(quoteResult.unavailableServices[0].code, 'STANDARD_ONLY_LANE');
+  await assert.rejects(quote(intrastate, monday, {
+    service: 'express',
+    roadDistance: async () => assert.fail('An ineligible Express booking queried OSRM')
+  }), { status: 422, message: /Only Standard/ });
+
+  const outage = await quote(intrastate, monday, { roadDistance: async () => ({ reason: 'ROUTING_UNAVAILABLE' }) });
+  assert.equal(outage.rates.length, 0);
+  assert.deepEqual(outage.unavailableServices.map(option => option.code), ['ROUTING_UNAVAILABLE', 'STANDARD_ONLY_LANE']);
+
+  const interstate = await quote({ ...intrastate, destinationPin: '395007' }, monday, { roadDistance });
+  const largerState = await quote({ ...metro, destinationPin: '560002' }, monday, { roadDistance });
+  for (const result of [interstate, largerState]) {
+    assert.deepEqual(result.rates.map(rate => rate.service), ['standard', 'express']);
+  }
+});

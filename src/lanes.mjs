@@ -47,6 +47,7 @@ export function pincode(value) {
 }
 
 const lookupRoad = createRoadDistance();
+const singleAirportSmallStates = new Set(['Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Sikkim', 'Tripura']);
 
 export function lane(originPin, destinationPin) {
   const from = pincode(originPin);
@@ -90,6 +91,10 @@ export async function quote(input, now = Date.now(), { service, roadDistance = l
   if (chargeableGrams > 30000) throw new HttpError(422, 'Chargeable weight exceeds 30 kg.');
 
 
+  const standardOnly = from.state === to.state && singleAirportSmallStates.has(from.state);
+  const expressUnavailable = 'Only Standard is offered for shipments within ' + from.state + '.';
+  if (standardOnly && service === 'express') throw new HttpError(422, expressUnavailable);
+
   const calendar = dispatchCalendar(now);
   const airKm = airDistance(from, to);
   const rates = [];
@@ -104,7 +109,10 @@ export async function quote(input, now = Date.now(), { service, roadDistance = l
       unavailableServices.push({ service: 'standard', code: road.reason, message });
     }
   }
-  if (service !== 'standard') addRate('express', airKm, 'haversine', 6900, 3.5, 3500);
+  if (service !== 'standard') {
+    if (standardOnly) unavailableServices.push({ service: 'express', code: 'STANDARD_ONLY_LANE', message: expressUnavailable });
+    else addRate('express', airKm, 'haversine', 6900, 3.5, 3500);
+  }
 
   function addRate(service, km, distanceSource, basePaise, paisePerKm, additionalSlabPaise) {
     const distanceSurchargePaise = Math.round(km * paisePerKm);

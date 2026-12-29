@@ -45,6 +45,9 @@ if (geoNamesPath) {
   }
   for (const [pin, { coordinates }] of fallback) pins.get(pin).coordinates = coordinates;
 }
+// The mirror mislabels Agartala: https://westtripura.nic.in/public-utility/agartala-postal-ho/
+const agartala = pins.get('799001');
+if (agartala?.state === 'TELANGANA') Object.assign(agartala, { district: 'WEST TRIPURA', state: 'TRIPURA' });
 const compact = Object.fromEntries([...pins].sort(([a], [b]) => a.localeCompare(b))
   .map(([pin, row]) => [pin, [row.district, row.state, row.delivery, ...(row.coordinates || [])]]));
 await mkdir(new URL('../data/', import.meta.url), { recursive: true });
