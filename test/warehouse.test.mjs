@@ -1,3 +1,4 @@
+import { quote } from '../src/lanes.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -6,12 +7,16 @@ import { createShipping } from '../src/shipments.mjs';
 import { makeApp } from '../src/app.mjs';
 import { deliverWebhook } from '../src/webhooks.mjs';
 
+const quoteRoute = (input, now, options = {}) => quote(input, now, {
+  ...options, roadDistance: async () => ({ km: 2029.0212 })
+});
+
 test('accelerated seller split, packing, handover, hub scans, delivery, RTO and webhook receipts', async () => {
   const db = await openDatabase();
   const secret = 'isolated deterministic testing credentials';
-  const shipping = createShipping(db, { secret, webhookEnabled: true });
+  const shipping = createShipping(db, { secret, webhookEnabled: true, quoteRoute });
   const password = 'isolated-demo-password';
-  const app = makeApp({ shipping, db, password, secret, baseUrl: 'http://localhost', demoHookSecret: secret });
+  const app = makeApp({ shipping, db, quoteRoute, password, secret, baseUrl: 'http://localhost', demoHookSecret: secret });
   const server = createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port;

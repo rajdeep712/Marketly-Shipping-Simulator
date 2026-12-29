@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HttpError, plan, quote } from './lanes.mjs';
+import { HttpError, lane, plan } from './lanes.mjs';
 
 const check = (condition, message, status = 409) => {
   if (!condition) throw new HttpError(status, message);
@@ -11,7 +11,7 @@ export const demoLines = [
   { sku: 'DEMO-CASE-BLK', ean: '8900000000024', bin: 'B-02', variant: 'Black', quantity: 1, stock: 5, hsn: '3926', unitPaise: 30000 }
 ];
 
-export function warehouse(db, addScan, pickupCode) {
+export function warehouse(db, addScan, pickupCode, quoteRoute) {
   async function next(tx, shipment) {
     const { rows: [last] } = await tx.query('SELECT COALESCE(MAX(sequence), -1)::int AS sequence FROM scans WHERE shipment_id=$1', [shipment.id]);
     return last.sequence + 1;
@@ -49,12 +49,16 @@ export function warehouse(db, addScan, pickupCode) {
             }
             const parcel = Object.fromEntries(['weightGrams', 'lengthCm', 'widthCm', 'heightCm']
               .map(key => [key, payload[key] ?? d.parcel[key]]));
-            const options = quote({ ...parcel, originPin: d.from.pin, destinationPin: d.to.pin }, now.getTime());
-            const selected = options.rates.find(rate => rate.service === d.service);
-            d.parcel = parcel;
-            d.chargeableGrams = options.chargeableGrams;
-            d.amountPaise = selected.amountPaise;
-            d.promisedAt = selected.promiseAt;
+            if (!d.rate || Object.keys(parcel).some(key => parcel[key] !== d.parcel[key])) {
+              const options = await quoteRoute({ ...parcel, originPin: d.from.pin, destinationPin: d.to.pin }, now.getTime(),
+                { service: d.service, knownRoadKm: d.rate?.distanceSource === 'osrm' ? d.rate.distanceKm : undefined });
+              const selected = options.rates.find(rate => rate.service === d.service);
+              d.parcel = parcel;
+              d.chargeableGrams = options.chargeableGrams;
+              d.amountPaise = selected.amountPaise;
+              d.promisedAt = selected.promiseAt;
+              d.rate = selected;
+            }
             d.lines = d.lines.map(line => ({ ...line, stock: line.stock - line.quantity, scanned: 0 }));
             shipment.awb = code('MKS');
             d.pickupCode = pickupCode(shipment.awb);
@@ -180,8 +184,8 @@ export function warehouse(db, addScan, pickupCode) {
         }
         for (const shipment of rows) {
           const d = shipment.details;
-          const route = quote({ ...d.parcel, originPin: d.from.pin, destinationPin: d.to.pin }, now.getTime());
-          const rate = route.rates.find(rate => rate.service === d.service);
+          const route = lane(d.from.pin, d.to.pin);
+          const rate = d.rate || { promiseAt: d.promisedAt };
           const { timeline, eta } = plan({ ...route, pickupAt: now.getTime() }, rate, d.mode, now.getTime(), d.outcome);
           d.eta = eta;
           d.pickedUpAt = now;

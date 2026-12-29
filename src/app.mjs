@@ -12,7 +12,7 @@ const sessionAge = 12 * 3600;
 const digest = value => createHash('sha256').update(value).digest();
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b));
 
-export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecret }) {
+export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecret, quoteRoute = quote }) {
   const app = express();
   const loginWindows = new Map();
   const secure = baseUrl.startsWith('https:');
@@ -77,6 +77,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
 
   app.get('/healthz', async (req, res) => {
     res.set('Cache-Control', 'no-store');
+    res.set('X-Simulator-Rate-Version', 'distance-v2');
     await db.query('SELECT 1');
     res.json({ ok: true });
   });
@@ -108,10 +109,11 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     const { region, ...address } = pincode(req.params.pin);
     res.json(address);
   });
-  app.post('/api/quotes', auth, (req, res) => {
-    const { from, to, chargeableGrams, rates } = quote(req.body ?? {});
+  app.post('/api/quotes', auth, async (req, res) => {
+    const { from, to, chargeableGrams, rates, unavailableServices } = await quoteRoute(req.body ?? {});
     res.json({ from: { district: from.district, state: from.state }, to: { district: to.district, state: to.state },
-      chargeableGrams, rates });
+      chargeableGrams, rates, unavailableServices,
+      distanceAttribution: { standard: 'OSRM / © OpenStreetMap contributors', express: 'Haversine / India Post and GeoNames postal coordinates' } });
   });
   app.get('/api/shipments', auth, async (req, res) => {
     res.json(await shipping.list(req.query.search, req.query.status));

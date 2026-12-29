@@ -10,7 +10,7 @@ const equal = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a),
 const clean = (value, max = 120) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 export const sign = (secret, message) => createHmac('sha256', secret).update(message).digest('hex');
 
-export function createShipping(db, { secret, webhookEnabled = false }) {
+export function createShipping(db, { secret, webhookEnabled = false, quoteRoute = quote }) {
   function pin(id) {
     const digits = BigInt('0x' + sign(secret, 'delivery-pin:' + id));
     return String(digits % 1000000n).padStart(6, '0');
@@ -44,19 +44,19 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
     if (occurredAt) await emit(tx, shipment, scan);
   }
 
-  const ops = warehouse(db, addScan, id => String(BigInt('0x' + sign(secret, 'pickup:' + id)) % 10000n).padStart(4, '0'));
+  const ops = warehouse(db, addScan, id => String(BigInt('0x' + sign(secret, 'pickup:' + id)) % 10000n).padStart(4, '0'), quoteRoute);
 
-  async function book(input, now = Date.now(), transaction) {
-      const route = quote(input, now);
-      const rate = route.rates.find(option => option.service === input.service);
+  async function book(input, now = Date.now(), transaction, pricedRoute) {
       const { mode } = input;
       const outcome = input.outcome ?? 'typical';
-      if (!rate || !['demo', 'real-time'].includes(mode)
+      if (!['standard', 'express'].includes(input.service) || !['demo', 'real-time'].includes(mode)
           || !['typical', 'early', 'on-time', 'late'].includes(outcome)) {
         throw new HttpError(422, 'Choose a valid service, clock, and delivery scenario.');
       }
       const orderReference = clean(input.orderReference);
       if (!orderReference) throw new HttpError(422, 'Enter an order reference.');
+      const route = pricedRoute || await quoteRoute(input, now, { service: input.service });
+      const rate = route.rates.find(option => option.service === input.service);
       const { timeline, eta } = plan(route, rate, mode, now, outcome);
       const bookedAt = new Date(now);
       const initial = input.warehouse ? 'NEW' : 'BOOKED';
@@ -73,7 +73,7 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
         cartReference: clean(input.cartReference),
         parcel: { weightGrams: input.weightGrams, lengthCm: input.lengthCm, widthCm: input.widthCm, heightCm: input.heightCm },
         lines: input.warehouse ? demoLines.map((line, index) => ({ ...line, stock: input.stockShortage && !index ? 0 : line.stock, scanned: 0 })) : [],
-        promisedAt: rate.promiseAt, eta: input.warehouse ? null : eta, routingCode: route.to.region[0] + '/' + route.to.pin.slice(0, 3)
+        promisedAt: rate.promiseAt, rate, eta: input.warehouse ? null : eta, routingCode: route.to.region[0] + '/' + route.to.pin.slice(0, 3)
       };
       const create = async tx => {
         const { rows: [shipment] } = await tx.query(`
@@ -94,13 +94,16 @@ export function createShipping(db, { secret, webhookEnabled = false }) {
     async demoCart(input) {
       const cartReference = clean(input.orderReference);
       if (!cartReference) throw new HttpError(422, 'Enter a cart reference.');
+      if (!['standard', 'express'].includes(input.service)) throw new HttpError(422, 'Choose a valid service.');
+      const orders = ['560001', '400001'].map((originPin, index) => ({
+        ...input, originPin, orderReference: cartReference + '-' + (index + 1),
+        sellerReference: 'DEMO-SELLER-' + (index + 1), cartReference, warehouse: true
+      }));
+      const now = Date.now();
+      const quotes = await Promise.all(orders.map(order => quoteRoute(order, now, { service: order.service })));
       return db.transaction(async tx => {
         const awbs = [];
-        for (const [index, originPin] of ['560001', '400001'].entries()) {
-          const sellerReference = 'DEMO-SELLER-' + (index + 1);
-          awbs.push(await book({ ...input, originPin, orderReference: cartReference + '-' + (index + 1),
-            sellerReference, cartReference, warehouse: true }, Date.now(), tx));
-        }
+        for (const [index, order] of orders.entries()) awbs.push(await book(order, now, tx, quotes[index]));
         return { cartReference, awbs };
       });
     },

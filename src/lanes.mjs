@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { randomInt } from 'node:crypto';
+import { createRoadDistance } from './road-distance.mjs';
+import { dispatchCalendar, deliveryDay, deliveryEstimate } from './delivery-estimate.mjs';
 
 const raw = await readFile(new URL('../data/pincodes.json.gz', import.meta.url));
 const directory = JSON.parse(gunzipSync(raw));
@@ -39,39 +41,40 @@ export function pincode(value) {
   if (typeof value !== 'string' || !/^[1-8]\d{5}$/.test(value) || !Object.hasOwn(directory, value)) {
     throw new HttpError(422, 'Enter a valid six-digit Indian postal PIN.');
   }
-  const [district, state, delivery] = directory[value];
+  const [district, state, delivery, latitude, longitude] = directory[value];
   const region = regions.find(entry => entry[4].includes(state.replaceAll('&', 'AND')));
-  return { pin: value, district: titleCase(district), state: titleCase(state), delivery, region };
+  return { pin: value, district: titleCase(district), state: titleCase(state), delivery, latitude: latitude ?? null, longitude: longitude ?? null, region };
 }
 
-const DAY = 86_400_000;
-const IST = 19_800_000;
+const lookupRoad = createRoadDistance();
 
-function atBusinessDays(time, offset, hour) {
-  const date = new Date(time + IST);
-  date.setUTCHours(hour, 0, 0, 0);
-  while (offset > 0) {
-    date.setUTCDate(date.getUTCDate() + 1);
-    if (date.getUTCDay() !== 0) offset--;
-  }
-  if (date.getUTCDay() === 0) date.setUTCDate(date.getUTCDate() + 1);
-  return date.getTime() - IST;
-}
-
-function hubDistance(a, b) {
-  const radians = Math.PI / 180;
-  const lat = (b[2] - a[2]) * radians;
-  const lng = (b[3] - a[3]) * radians;
-  const distance = Math.sin(lat / 2) ** 2 +
-    Math.cos(a[2] * radians) * Math.cos(b[2] * radians) * Math.sin(lng / 2) ** 2;
-  return 12742 * Math.asin(Math.sqrt(Math.min(distance, 1)));
-}
-
-export function quote(input, now = Date.now()) {
-  const from = pincode(input.originPin);
-  const to = pincode(input.destinationPin);
+export function lane(originPin, destinationPin) {
+  const from = pincode(originPin);
+  const to = pincode(destinationPin);
   if (!from.region || !to.region || !from.delivery || !to.delivery) {
     throw new HttpError(422, 'This PIN pair is outside the simulated courier service area.');
+  }
+  return {
+    from, to,
+    local: from.district === to.district && from.state === to.state,
+    sameRegion: from.region === to.region
+  };
+}
+
+export function airDistance(from, to) {
+  const radians = Math.PI / 180;
+  const latitude = (to.latitude - from.latitude) * radians;
+  const longitude = (to.longitude - from.longitude) * radians;
+  const h = Math.sin(latitude / 2) ** 2
+    + Math.cos(from.latitude * radians) * Math.cos(to.latitude * radians) * Math.sin(longitude / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(h, 1)));
+}
+
+export async function quote(input, now = Date.now(), { service, roadDistance = lookupRoad, knownRoadKm } = {}) {
+  const route = lane(input.originPin, input.destinationPin);
+  const { from, to } = route;
+  if ([from.latitude, from.longitude, to.latitude, to.longitude].some(value => !Number.isFinite(value))) {
+    throw new HttpError(422, 'Postal coordinates are missing for one of these PIN codes.');
   }
   const { weightGrams, lengthCm, widthCm, heightCm } = input;
   const dimensions = [lengthCm, widthCm, heightCm];
@@ -86,25 +89,40 @@ export function quote(input, now = Date.now()) {
   const chargeableGrams = Math.ceil(Math.max(weightGrams, volumetricGrams) / 500) * 500;
   if (chargeableGrams > 30000) throw new HttpError(422, 'Chargeable weight exceeds 30 kg.');
 
-  const local = from.district === to.district && from.state === to.state;
-  const sameRegion = from.region === to.region;
-  const km = local ? 0 : sameRegion ? 200 : hubDistance(from.region, to.region);
-  const base = local ? 3900 : km <= 550 ? 5900 : km <= 1300 ? 7900 : 9900;
-  const remote = ['GAU'].includes(to.region[0]) || /Andaman|Lakshadweep/.test(to.state);
-  const days = (local ? 2 : km <= 550 ? 3 : km <= 1300 ? 5 : 7) + (remote ? 2 : 0);
-  const pickupAt = now < atBusinessDays(now, 0, 15)
-    && new Date(now + IST).getUTCDay() !== 0
-    ? atBusinessDays(now, 0, 17)
-    : atBusinessDays(now, 1, 12);
 
-  const rates = ['standard', 'express'].map(service => ({
-    service,
-    amountPaise: base + (chargeableGrams / 500 - 1) * 2400 + (remote ? 3500 : 0)
-      + (service === 'express' ? 4500 : 0),
-    businessDays: service === 'express' ? Math.max(1, days - 2) : days,
-    promiseAt: new Date(atBusinessDays(pickupAt, service === 'express' ? Math.max(1, days - 2) : days, 21)).toISOString()
-  }));
-  return { from, to, local, sameRegion, chargeableGrams, pickupAt, rates };
+  const calendar = dispatchCalendar(now);
+  const airKm = airDistance(from, to);
+  const rates = [];
+  const unavailableServices = [];
+  if (service !== 'express') {
+    const road = Number.isFinite(knownRoadKm) ? { km: knownRoadKm } : await roadDistance(from, to);
+    if (Number.isFinite(road.km)) addRate('standard', road.km, 'osrm', 3900, 2, 2000);
+    else {
+      const noRoute = road.reason === 'NO_ROAD_ROUTE';
+      const message = noRoute ? 'No drivable route is available for this PIN pair.' : 'Road routing is temporarily unavailable.';
+      if (service === 'standard') throw new HttpError(noRoute ? 422 : 503, message);
+      unavailableServices.push({ service: 'standard', code: road.reason, message });
+    }
+  }
+  if (service !== 'standard') addRate('express', airKm, 'haversine', 6900, 3.5, 3500);
+
+  function addRate(service, km, distanceSource, basePaise, paisePerKm, additionalSlabPaise) {
+    const distanceSurchargePaise = Math.round(km * paisePerKm);
+    const weightSurchargePaise = (chargeableGrams / 500 - 1) * additionalSlabPaise;
+    const estimate = deliveryEstimate(service, km, from, to, calendar);
+    rates.push({
+      service,
+      amountPaise: basePaise + distanceSurchargePaise + weightSurchargePaise,
+      distanceKm: Math.round(km * 1000) / 1000,
+      distanceSource,
+      priceBreakdown: { basePaise, distanceSurchargePaise, weightSurchargePaise },
+      deliveryEstimate: estimate,
+      businessDays: estimate.maxDays,
+      promiseAt: estimate.latestAt
+    });
+  }
+
+  return { ...route, chargeableGrams, pickupAt: calendar.pickupAt, rates, unavailableServices };
 }
 
 export function plan(route, rate, mode, now, outcome = 'typical') {
@@ -122,8 +140,11 @@ export function plan(route, rate, mode, now, outcome = 'typical') {
   const draw = randomInt(100);
   const delay = outcome === 'late' ? 1 : outcome === 'on-time' ? 0 : outcome === 'early' ? -2
     : draw < 35 ? -2 : draw < 70 ? -1 : draw < 95 ? 0 : 1;
-  const deliveryDays = Math.max(1, rate.businessDays + delay);
-  const deliveryAt = atBusinessDays(pickupAt, deliveryDays, 9);
+  const promisedAt = Date.parse(rate.promiseAt);
+  const promiseAnchor = Number.isFinite(promisedAt) ? promisedAt : pickupAt;
+  const earliestFromPickup = deliveryDay(pickupAt, rate.deliveryEstimate?.transitDays.min ?? 1, 9);
+  const baseDate = Math.max(deliveryDay(promiseAnchor, 0, 9), earliestFromPickup);
+  const deliveryAt = Math.max(earliestFromPickup, deliveryDay(baseDate, delay, 9));
   const useDemoClock = mode === 'demo';
   const timeline = steps.map(([status, location], index) => {
     const portion = index / (steps.length - 1);
@@ -133,5 +154,5 @@ export function plan(route, rate, mode, now, outcome = 'typical') {
         : pickupAt + Math.round((deliveryAt - pickupAt) * portion))
     };
   });
-  return { timeline, eta: new Date(useDemoClock ? timeline.at(-1).time.getTime() + 120000 : deliveryAt + DAY / 2) };
+  return { timeline, eta: new Date(useDemoClock ? timeline.at(-1).time.getTime() + 120000 : deliveryDay(deliveryAt, 0, 21)) };
 }

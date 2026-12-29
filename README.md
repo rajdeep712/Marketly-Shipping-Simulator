@@ -50,6 +50,17 @@ The bundled snapshot contains 19,484 Indian postal PINs imported from a [public 
 
 To refresh it from an India Post-format CSV, run `npm run import:pincodes -- path-to-directory.csv` and restart. Regional sorting sites are named for real localities and represent this simulator's own network. Rate amounts and routing are illustrative.
 
+## Rate API
+
+Authenticated `POST /api/quotes` accepts `originPin`, `destinationPin`, and `weightGrams`. Provide all three of `lengthCm`, `widthCm`, and `heightCm`, or omit them. Each returned service includes `distanceKm`, `distanceSource`, integer-paise price components, and a delivery estimate with earliest/latest dates and day counts. `promiseAt` remains the latest promised date for existing clients.
+
+- Standard uses the [OSRM driving route](https://project-osrm.org/docs/v5.24.0/api/#route-service). Mainland–Northeast lanes use Indian corridor waypoints. Tripura and Mizoram routes also go via Silchar and Guwahati. The first 500 g costs ₹39 plus ₹0.02 per road km, with ₹20 per extra 500 g.
+- Express uses offline Haversine distance. The first 500 g costs ₹69 plus ₹0.035 per air km, with ₹35 per extra 500 g.
+- Rates use whichever is greater, physical weight or volumetric weight (cm³ ÷ 5000 in kg), rounded up to 500 g. Standard dates use the detailed distance brackets. Express uses airport tiers for both endpoints. Dates account for the 2 PM IST handling cutoff, Saturday evening, Sundays, and major holidays. The supplied date range already includes these adjustments.
+- The public OSRM endpoint is the default for this non-commercial simulator. It has a per-process request throttle and a bounded, 24-hour in-memory route cache. Use `OSRM_BASE_URL` to point at your own compatible endpoint. If there is no road route or OSRM is unavailable, the API returns Express and an `unavailableServices` reason for Standard. The API does not substitute air distance for a road quote. Route data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). See the [OSRM demo policy](https://github.com/Project-OSRM/osrm-backend/wiki/Demo-server).
+- Coordinates come from the India Post CSV, with [GeoNames](https://download.geonames.org/export/zip/) supplying matching PIN and state coordinates where India Post has none. PINs with neither source of coordinates are rejected for quotes. Refresh with `npm run import:pincodes -- directory.csv IN.txt`. The GeoNames input is optional.
+- The default calendar includes Republic Day, Independence Day, and Gandhi Jayanti. Set `INDIA_HOLIDAYS` to additional comma-separated dates in `YYYY-MM-DD` format.
+
 ## Verification
 
 Run `npm test` for the quote, shipment, durable checkpoint, QR label, webhook, and PIN delivery checks.

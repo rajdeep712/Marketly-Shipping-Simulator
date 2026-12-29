@@ -25,12 +25,16 @@ async function listen(app) {
   return { url: 'http://127.0.0.1:' + server.address().port, stop: () => new Promise(done => server.close(done)) };
 }
 
-test('quotes valid routes and schedules real-time delivery around the promised date', () => {
+const quoteRoute = (input, now, options = {}) => quote(input, now, {
+  ...options, roadDistance: async () => ({ km: 2029.0212 })
+});
+
+test('quotes valid routes and schedules real-time delivery around the promised date', async () => {
   assert.ok(directorySize > 19000);
   assert.match(pincode('560001').district, /Bengaluru|Bangalore/);
   assert.throws(() => pincode('000000'), { status: 422 });
   const now = Date.parse('2026-12-28T09:00:00+05:30');
-  const route = quote(request, now);
+  const route = await quoteRoute(request, now);
   assert.equal(route.chargeableGrams, 1000);
   assert.ok(route.rates[1].amountPaise > route.rates[0].amountPaise);
   const onTime = plan(route, route.rates[0], 'real-time', now, 'on-time');
@@ -48,7 +52,7 @@ test('reopens persisted shipments and verifies scanner, labels, PIN lockout and 
   let web;
   let receiver;
   try {
-    const options = { secret, webhookEnabled: true };
+    const options = { secret, webhookEnabled: true, quoteRoute };
     const now = new Date();
     db = await openDatabase({ directory: databasePath });
     const awb = await createShipping(db, options).book(request, now.getTime());
@@ -64,7 +68,7 @@ test('reopens persisted shipments and verifies scanner, labels, PIN lockout and 
     const { pin } = await shipping.recipient(shipment.recipient_token);
     assert.match(pin, /^\d{6}$/);
 
-    const app = makeApp({ shipping, db, secret, password, baseUrl: 'https://shipping.example.test' });
+    const app = makeApp({ shipping, db, quoteRoute, secret, password, baseUrl: 'https://shipping.example.test' });
     web = await listen(app);
     const post = (url, data, cookie) => fetch(web.url + url, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
