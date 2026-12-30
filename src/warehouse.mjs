@@ -60,7 +60,7 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
               d.rate = selected;
             }
             d.lines = d.lines.map(line => ({ ...line, stock: line.stock - line.quantity, scanned: 0 }));
-            shipment.awb = code('MKS');
+            if (!shipment.marketly_order_reference) shipment.awb = code('MKS');
             d.pickupCode = pickupCode(shipment.awb);
             event = 'CONFIRMED';
             break;

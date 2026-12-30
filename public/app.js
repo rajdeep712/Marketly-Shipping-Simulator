@@ -169,9 +169,9 @@ async function dashboard(directorySize) {
         ['In transit', inTransit], ['Out for delivery', counts.OUT_FOR_DELIVERY || 0], ['Delivered', counts.DELIVERED || 0]
       ].map(([label, count]) => `<div class="metric"><span>${label}</span><strong>${count}</strong></div>`).join('');
 
-      const html = rows.map(({ awb, details, status }) => `<tr class="${selected === awb ? 'selected' : ''}">
-        <td><a href="/?awb=${esc(awb)}" data-awb="${esc(awb)}">${esc(awb)}</a><small>${esc(details.orderReference)}</small></td>
-        <td>${esc(details.from.district)} → ${esc(details.to.district)}<small>${esc(details.service)}</small></td>
+      const html = rows.map(({ awb, reference = awb, details, status }) => `<tr class="${selected === reference ? 'selected' : ''}">
+        <td><a href="/?awb=${esc(reference)}" data-awb="${esc(reference)}">${esc(awb ?? "-")}</a><small>${esc(details.orderReference)}</small></td>
+        <td>${details.from && details.to ? esc(details.from.district) + " → " + esc(details.to.district) : "-"}<small>${esc(details.service)}</small></td>
         <td>${pill(status)}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">No shipments match this view.</td></tr>';
       if (list.dataset.html !== html) {
         list.innerHTML = html;
@@ -298,6 +298,9 @@ async function dashboard(directorySize) {
 }
 
 function shipmentDetail({ awb, status, details, recipient_token: token, scans }) {
+  if (status === 'CANCELLED' && !awb) {
+    return `<div class="section-head"><h2>${esc(details.orderReference)}</h2>${pill(status)}</div>`;
+  }
   return `<div class="section-head"><h2>${esc(awb)}</h2>${pill(status)}</div>
     <p class="route">${esc(details.from.district)} <span>→</span> ${esc(details.to.district)}</p>
     <p class="muted">${esc(details.orderReference)} · ${esc(details.service)} · ${money(details.amountPaise)} · ${details.chargeableGrams} g</p>

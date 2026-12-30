@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS shipments (
   pin_failures INTEGER NOT NULL DEFAULT 0,
   pin_locked_until TIMESTAMPTZ
 );
+ALTER TABLE shipments ALTER COLUMN awb DROP NOT NULL;
+ALTER TABLE shipments ALTER COLUMN recipient_token DROP NOT NULL;
+ALTER TABLE shipments ADD COLUMN IF NOT EXISTS marketly_order_reference TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS shipments_marketly_order_reference ON shipments (marketly_order_reference);
 CREATE INDEX IF NOT EXISTS shipments_status_created ON shipments (status, created_at DESC);
 CREATE TABLE IF NOT EXISTS warehouse_tags (id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL REFERENCES shipments(id));
 CREATE TABLE IF NOT EXISTS webhook_inbox (id TEXT PRIMARY KEY, body JSONB NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT NOW());

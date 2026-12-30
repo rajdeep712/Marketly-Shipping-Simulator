@@ -150,7 +150,7 @@ export function plan(route, rate, mode, now, outcome = 'typical') {
     : draw < 35 ? -2 : draw < 70 ? -1 : draw < 95 ? 0 : 1;
   const promisedAt = Date.parse(rate.promiseAt);
   const promiseAnchor = Number.isFinite(promisedAt) ? promisedAt : pickupAt;
-  const earliestFromPickup = deliveryDay(pickupAt, rate.deliveryEstimate?.transitDays.min ?? 1, 9);
+  const earliestFromPickup = deliveryDay(pickupAt, rate.deliveryEstimate?.transitDays?.min ?? 1, 9);
   const baseDate = Math.max(deliveryDay(promiseAnchor, 0, 9), earliestFromPickup);
   const deliveryAt = Math.max(earliestFromPickup, deliveryDay(baseDate, delay, 9));
   const useDemoClock = mode === 'demo';

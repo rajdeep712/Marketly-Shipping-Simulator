@@ -52,6 +52,14 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     const { rows } = await db.query("SELECT id, body, received_at FROM webhook_inbox ORDER BY received_at DESC LIMIT 200");
     res.json(rows);
   });
+  app.put('/api/marketly/shipments', express.json({ limit: '128kb' }), async (req, res) => {
+    const candidate = req.get('authorization');
+    if (!quoteApiToken || quoteApiToken.length < 32 || !candidate || !equal(candidate, 'Bearer ' + quoteApiToken)) {
+      throw new HttpError(401, 'Shipping API authentication required.');
+    }
+    if (!req.is('application/json')) throw new HttpError(415, 'Send an application/json request.');
+    res.set('Cache-Control', 'no-store').json(await shipping.syncMarketlyShipment(req.body ?? {}));
+  });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (req.method === 'POST' && !req.is('application/json')) {
@@ -152,7 +160,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
   });
   app.get('/api/shipments/:awb/qr', auth, async (req, res) => {
     const { awb, details, status } = await shipping.get(req.params.awb);
-    if (!/^MKS/.test(awb) || ['CONFIRMED','PACKING'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
+    if (!/^MKS/.test(awb) || ['NEW','CONFIRMED','PACKING','CANCELLED'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
     const params = new URLSearchParams({ awb: req.query.return ? details.returnAwb : awb,
       order: details.orderReference, seller: details.sellerReference, pin: req.query.return ? details.from.pin : details.to.pin,
       codPaise: details.payment === 'COD' ? String(details.lines.reduce((sum, line) => sum + line.quantity * line.unitPaise, 0)) : '0' });
@@ -161,7 +169,7 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
   });
   app.get('/api/shipments/:awb/barcode', auth, async (req, res) => {
     const { awb, details, status } = await shipping.get(req.params.awb);
-    if (!/^MKS/.test(awb) || ['CONFIRMED','PACKING'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
+    if (!/^MKS/.test(awb) || ['NEW','CONFIRMED','PACKING','CANCELLED'].includes(status)) throw new HttpError(409, 'Finish packing to print the label.');
     const value = req.query.return ? details.returnAwb : req.query.order ? details.orderReference : awb;
     if (!value) throw new HttpError(404, 'Barcode reference unavailable.');
     res.type('png').send(await bwipjs.toBuffer({ bcid: 'code128', text: value, scale: 3, height: 16, paddingwidth: 10 }));

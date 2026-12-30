@@ -131,3 +131,63 @@ test('reopens persisted shipments and verifies scanner, labels, PIN lockout and 
     await rm(target, { recursive: true, force: true });
   }
 });
+
+test('Marketly order sync is idempotent and cancellation is terminal', async () => {
+  const db = await openDatabase();
+  const shipping = createShipping(db, { secret, webhookEnabled: true, quoteRoute });
+  const token = 'isolated-integration-secret-32-characters';
+  const app = makeApp({ shipping, db, password, secret, quoteApiToken: token, baseUrl: 'http://127.0.0.1' });
+  const web = await listen(app);
+  const now = new Date('2026-12-28T12:00:00Z');
+  const storedRoute = await quoteRoute(request, now.getTime());
+  const { chargeableGrams } = storedRoute;
+  const { amountPaise, service, promiseAt } = storedRoute.rates[0];
+  const booking = {
+    originPin: request.originPin, destinationPin: request.destinationPin, weightGrams: request.weightGrams,
+    quote: { originPin: request.originPin, destinationPin: request.destinationPin, weightGrams: request.weightGrams,
+      chargeableGrams, amountPaise, service, promiseAt, deliveryEstimate: { earliestAt: promiseAt, latestAt: promiseAt } },
+    lines: [{ sku: 'TEST-BLUE-M', ean: '99000000000001', variant: 'Blue / M', quantity: 1 }]
+  };
+  const sync = (input, credential = token) => fetch(web.url + '/api/marketly/shipments', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
+    body: JSON.stringify({ sellerReference: 'SELLER-1', ...input })
+  });
+  try {
+    assert.equal((await sync({ orderReference: 'MKT-PRE-CANCEL', status: 'CANCELLED' }, 'invalid')).status, 401);
+    const cancelled = { awb: null, status: 'CANCELLED' };
+    assert.deepEqual(await (await sync({ orderReference: 'MKT-PRE-CANCEL', status: 'CANCELLED' })).json(), cancelled);
+    assert.deepEqual(await (await sync({ orderReference: 'MKT-PRE-CANCEL', status: 'NEW', booking })).json(), cancelled);
+    const { rows: [log] } = await db.query("SELECT * FROM shipments WHERE marketly_order_reference='MKT-PRE-CANCEL'");
+    assert.equal(log.awb, null);
+    assert.equal(log.recipient_token, null);
+    assert.deepEqual((await shipping.get(log.id)).scans, []);
+
+    const accept = { orderReference: 'MKT-ACCEPTED', status: 'NEW', booking };
+    const attempts = await Promise.all([sync(accept), sync(accept)]);
+    assert.deepEqual(attempts.map(response => response.status), [200, 200]);
+    const [created, duplicate] = await Promise.all(attempts.map(response => response.json()));
+    assert.equal(created.status, 'NEW');
+    assert.match(created.awb, /^MKS[A-F0-9]{12}$/);
+    assert.deepEqual(duplicate, created);
+    const detail = await shipping.get(created.awb);
+    assert.equal(detail.details.lines[0].quantity, 1);
+    assert.equal(detail.details.promisedAt, promiseAt);
+    assert.equal(detail.scans.length, 1);
+    assert.equal((await sync({ ...accept, sellerReference: 'OTHER-STORE' })).status, 409);
+    await shipping.operate(created.awb, 'accept', {});
+    assert.equal((await shipping.get(created.awb)).status, 'CONFIRMED');
+
+    const cancel = { orderReference: accept.orderReference, status: 'CANCELLED' };
+    const expected = { awb: created.awb, status: 'CANCELLED' };
+    assert.deepEqual(await (await sync(cancel)).json(), expected);
+    assert.deepEqual(await (await sync(cancel)).json(), expected);
+    assert.deepEqual(await (await sync(accept)).json(), expected);
+    assert.equal(await shipping.runDue(new Date('2027-01-15T00:00:00Z')), 0);
+    assert.deepEqual((await shipping.get(created.awb)).scans.map(scan => scan.status), ['NEW', 'CONFIRMED', 'CANCELLED']);
+    assert.equal((await shipping.list('', 'CANCELLED')).rows.length, 2);
+  } finally {
+    await web.stop();
+    await db.close();
+  }
+});

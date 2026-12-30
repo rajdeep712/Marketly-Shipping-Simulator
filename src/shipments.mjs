@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { HttpError, plan, quote } from './lanes.mjs';
+import { HttpError, lane, plan, quote } from './lanes.mjs';
 import { demoLines, warehouse } from './warehouse.mjs';
 
 function identifier(bytes = 16) {
@@ -23,7 +23,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
       eventType: 'shipment.' + scan.status.toLowerCase(),
       sequence: scan.sequence,
       shipmentId: shipment.id,
-      awb: shipment.awb.startsWith('NEW') ? null : shipment.awb,
+      awb: shipment.awb?.startsWith('NEW') ? null : shipment.awb,
       orderReference: shipment.details.orderReference,
       sellerReference: shipment.details.sellerReference,
       status: scan.status,
@@ -89,8 +89,89 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
       return transaction ? create(transaction) : db.transaction(create);
   }
 
+  async function syncMarketlyShipment({ orderReference, sellerReference, status, booking }, now = new Date()) {
+    if (typeof orderReference !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(orderReference)
+        || typeof sellerReference !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(sellerReference)
+        || !['NEW', 'CANCELLED'].includes(status)) {
+      throw new HttpError(422, 'Enter a valid Marketly order, store and shipment status.');
+    }
+
+    const result = shipment => {
+      if (shipment.details.sellerReference !== sellerReference) throw new HttpError(409, 'Shipment belongs to a different store.');
+      return { awb: shipment.awb, status: shipment.status };
+    };
+
+    const references = { orderReference, sellerReference };
+    let details = references;
+    if (status === 'NEW') {
+      const { rows: [existing] } = await db.query('SELECT * FROM shipments WHERE marketly_order_reference=$1', [orderReference]);
+      if (existing) return result(existing);
+      if (!booking || !Number.isInteger(booking.weightGrams) || booking.weightGrams <= 0 || booking.weightGrams > 30000
+          || !Array.isArray(booking.lines) || !booking.lines.length
+          || !booking.lines.every(line => clean(line?.sku) && Number.isSafeInteger(line.quantity) && line.quantity > 0)) {
+        throw new HttpError(422, 'Enter a valid parcel weight and order items.');
+      }
+      const saved = booking.quote;
+      if (saved && (!['standard', 'express'].includes(saved.service) || !Number.isFinite(Date.parse(saved.promiseAt))
+          || !Number.isSafeInteger(saved.amountPaise) || saved.amountPaise < 0
+          || !Number.isSafeInteger(saved.chargeableGrams) || saved.chargeableGrams < booking.weightGrams || saved.chargeableGrams > 30000
+          || saved.originPin !== booking.originPin || saved.destinationPin !== booking.destinationPin
+          || saved.weightGrams !== booking.weightGrams)) {
+        throw new HttpError(422, 'Enter a valid saved shipping quote.');
+      }
+      const route = saved ? lane(booking.originPin, booking.destinationPin)
+        : await quoteRoute(booking, now.getTime(), { service: 'standard' });
+      const rate = saved ?? route.rates.find(option => option.service === 'standard');
+      if (!rate) throw new HttpError(422, 'This parcel has no available rate.');
+      details = {
+        ...references,
+        from: { pin: route.from.pin, district: route.from.district, state: route.from.state },
+        to: { pin: route.to.pin, district: route.to.district, state: route.to.state },
+        recipientName: clean(booking.recipientName),
+        maskedPhone: /^\d{10}$/.test(booking.recipientPhone) ? '******' + booking.recipientPhone.slice(-4) : null,
+        destinationAddress: clean(booking.destinationAddress, 220),
+        originAddress: clean(booking.originAddress, 220),
+        service: rate.service, mode: 'real-time', outcome: 'typical', warehouse: true, payment: 'PREPAID',
+        parcel: { weightGrams: booking.weightGrams },
+        amountPaise: rate.amountPaise, chargeableGrams: saved?.chargeableGrams ?? route.chargeableGrams,
+        promisedAt: rate.promiseAt, rate, eta: null, routingCode: route.to.region[0] + '/' + route.to.pin.slice(0, 3),
+        lines: booking.lines.map(line => ({
+          sku: clean(line.sku), ean: clean(line.ean), variant: clean(line.variant), quantity: line.quantity,
+          stock: line.quantity, scanned: 0, unitPaise: Number.isSafeInteger(line.unitPaise) ? line.unitPaise : 0
+        }))
+      };
+    }
+
+    return db.transaction(async tx => {
+      const { rows: [inserted] } = await tx.query(`
+        INSERT INTO shipments (id, status, details, created_at, marketly_order_reference)
+        VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (marketly_order_reference) DO NOTHING RETURNING *
+      `, [identifier().toUpperCase(), status, details, now, orderReference]);
+      if (inserted) {
+        if (status === 'CANCELLED') return result(inserted);
+        const { rows: [booked] } = await tx.query(
+          'UPDATE shipments SET awb=$1, recipient_token=$2 WHERE id=$3 RETURNING *',
+          ['MKS' + identifier(6).toUpperCase(), identifier(24), inserted.id]);
+        await addScan(tx, booked, 0, 'NEW', details.from.district, now, now, 'marketly');
+        return result(booked);
+      }
+      const { rows: [existing] } = await tx.query(
+        'SELECT * FROM shipments WHERE marketly_order_reference=$1 FOR UPDATE', [orderReference]);
+      const current = result(existing);
+      if (status !== 'CANCELLED' || current.status === 'CANCELLED') return current;
+
+      await tx.query('DELETE FROM scans WHERE shipment_id=$1 AND occurred_at IS NULL', [existing.id]);
+      const { rows: [sequence] } = await tx.query(
+        'SELECT COALESCE(MAX(sequence), -1)::int + 1 AS next FROM scans WHERE shipment_id=$1', [existing.id]);
+      await tx.query("UPDATE shipments SET status='CANCELLED' WHERE id=$1", [existing.id]);
+      await addScan(tx, existing, sequence.next, 'CANCELLED', existing.details.from?.district ?? '', now, now, 'marketly');
+      return { awb: existing.awb, status: 'CANCELLED' };
+    });
+  }
+
   return {
-    ...ops, book,
+    ...ops, book, syncMarketlyShipment,
     async demoCart(input) {
       const cartReference = clean(input.orderReference);
       if (!cartReference) throw new HttpError(422, 'Enter a cart reference.');
@@ -110,7 +191,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
 
     async list(search = '', status = '') {
       const { rows } = await db.query(`
-        SELECT awb, status, details, created_at FROM shipments
+        SELECT awb, COALESCE(awb, id) AS reference, status, details, created_at FROM shipments
         WHERE ($1 = '' OR strpos(lower(awb), lower($1)) > 0
           OR strpos(lower(details->>'orderReference'), lower($1)) > 0)
           AND ($2 = '' OR status = $2)
@@ -122,7 +203,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
 
     async get(awb) {
       const found = await db.query(`
-        SELECT id, awb, status, details, created_at, recipient_token FROM shipments WHERE awb = $1
+        SELECT id, awb, status, details, created_at, recipient_token FROM shipments WHERE awb = $1 OR (awb IS NULL AND id = $1)
       `, [awb.toUpperCase()]);
       const shipment = found.rows[0];
       if (!shipment) throw new HttpError(404, 'Shipment not found.');
@@ -177,7 +258,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
     async runDue(now = new Date()) {
       return db.transaction(async tx => {
         const { rows: shipments } = await tx.query(`
-          SELECT sh.* FROM shipments sh WHERE sh.status NOT IN ('DELIVERED', 'OUT_FOR_DELIVERY')
+          SELECT sh.* FROM shipments sh WHERE sh.status NOT IN ('DELIVERED', 'OUT_FOR_DELIVERY', 'CANCELLED')
           AND EXISTS (SELECT 1 FROM scans s WHERE s.shipment_id = sh.id AND s.occurred_at IS NULL AND s.due_at <= $1)
           ORDER BY sh.created_at LIMIT 50 FOR UPDATE OF sh SKIP LOCKED
         `, [now]);
