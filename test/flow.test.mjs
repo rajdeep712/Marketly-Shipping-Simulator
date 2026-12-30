@@ -175,7 +175,15 @@ test('Marketly order sync is idempotent and cancellation is terminal', async () 
     assert.equal(detail.details.promisedAt, promiseAt);
     assert.equal(detail.scans.length, 1);
     assert.equal((await sync({ ...accept, sellerReference: 'OTHER-STORE' })).status, 409);
-    await shipping.operate(created.awb, 'accept', {});
+    await assert.rejects(shipping.operate(created.awb, 'accept', {}), { status: 409 });
+    const confirmation = { orderReference: accept.orderReference, status: 'CONFIRMED' };
+    const confirmed = { awb: created.awb, status: 'CONFIRMED' };
+    assert.deepEqual(await (await sync(confirmation)).json(), confirmed);
+    assert.deepEqual(await (await sync(confirmation)).json(), confirmed);
+    const label = await fetch(web.url + '/api/marketly/packing-label?orderReference=MKT-ACCEPTED&sellerReference=SELLER-1',
+      { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(label.status, 200);
+    assert.equal((await label.json()).awb, created.awb);
     assert.equal((await shipping.get(created.awb)).status, 'CONFIRMED');
 
     const cancel = { orderReference: accept.orderReference, status: 'CANCELLED' };

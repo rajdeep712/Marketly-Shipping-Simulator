@@ -39,6 +39,7 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
         switch (action) {
           case 'accept': {
             expect('NEW');
+            check(!shipment.marketly_order_reference, 'Confirm this shipment by pairing the packing phone in Marketly.');
             const cancelled = Array.isArray(payload.cancelSkus) ? payload.cancelSkus.map(normalized) : [];
             d.cancelledLines = d.lines.filter(line => cancelled.includes(line.sku));
             d.lines = d.lines.filter(line => !cancelled.includes(line.sku));

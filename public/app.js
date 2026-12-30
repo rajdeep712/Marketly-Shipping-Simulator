@@ -323,6 +323,12 @@ function shipmentDetail({ awb, status, details, recipient_token: token, scans })
 function decodedAwb(value) {
   const cleaned = String(value).trim();
   if (awbPattern.test(cleaned.toUpperCase())) return cleaned.toUpperCase();
+  if (cleaned.startsWith('{') && cleaned.length <= 1024) {
+    try {
+      const value = JSON.parse(cleaned);
+      if (typeof value?.awb === 'string' && awbPattern.test(value.awb.toUpperCase())) return value.awb.toUpperCase();
+    } catch { return null; }
+  }
   try {
     const url = new URL(cleaned);
     const awb = url.searchParams.get('awb')?.toUpperCase();

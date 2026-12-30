@@ -52,11 +52,19 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     const { rows } = await db.query("SELECT id, body, received_at FROM webhook_inbox ORDER BY received_at DESC LIMIT 200");
     res.json(rows);
   });
-  app.put('/api/marketly/shipments', express.json({ limit: '128kb' }), async (req, res) => {
+  const marketlyAuth = (req, _res, next) => {
     const candidate = req.get('authorization');
     if (!quoteApiToken || quoteApiToken.length < 32 || !candidate || !equal(candidate, 'Bearer ' + quoteApiToken)) {
       throw new HttpError(401, 'Shipping API authentication required.');
     }
+    next();
+  };
+  app.get('/api/marketly/packing-label', marketlyAuth, async (req, res) => {
+    const { orderReference, sellerReference } = req.query;
+    if (typeof orderReference !== 'string' || typeof sellerReference !== 'string') throw new HttpError(422, 'Order and seller are required.');
+    res.set('Cache-Control', 'no-store').json(await shipping.marketlyPackingLabel(orderReference, sellerReference));
+  });
+  app.put('/api/marketly/shipments', marketlyAuth, express.json({ limit: '128kb' }), async (req, res) => {
     if (!req.is('application/json')) throw new HttpError(415, 'Send an application/json request.');
     res.set('Cache-Control', 'no-store').json(await shipping.syncMarketlyShipment(req.body ?? {}));
   });

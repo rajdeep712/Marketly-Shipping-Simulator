@@ -92,7 +92,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
   async function syncMarketlyShipment({ orderReference, sellerReference, status, booking }, now = new Date()) {
     if (typeof orderReference !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(orderReference)
         || typeof sellerReference !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(sellerReference)
-        || !['NEW', 'CANCELLED'].includes(status)) {
+        || !['NEW', 'CONFIRMED', 'CANCELLED'].includes(status)) {
       throw new HttpError(422, 'Enter a valid Marketly order, store and shipment status.');
     }
 
@@ -100,6 +100,23 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
       if (shipment.details.sellerReference !== sellerReference) throw new HttpError(409, 'Shipment belongs to a different store.');
       return { awb: shipment.awb, status: shipment.status };
     };
+
+    if (status === 'CONFIRMED') {
+      return db.transaction(async tx => {
+        const { rows: [shipment] } = await tx.query(
+          'SELECT * FROM shipments WHERE marketly_order_reference=$1 FOR UPDATE', [orderReference]);
+        if (!shipment) throw new HttpError(409, 'The shipment must have an AWB before confirmation.');
+        const current = result(shipment);
+        if (current.status !== 'NEW') return current;
+        shipment.details.pickupCode = String(BigInt('0x' + sign(secret, 'pickup:' + shipment.awb)) % 10000n).padStart(4, '0');
+        shipment.details.lines = shipment.details.lines.map(line => ({ ...line, stock: line.stock - line.quantity, scanned: 0 }));
+        await tx.query("UPDATE shipments SET status='CONFIRMED', details=$2 WHERE id=$1", [shipment.id, shipment.details]);
+        const { rows: [sequence] } = await tx.query(
+          'SELECT COALESCE(MAX(sequence), -1)::int + 1 AS next FROM scans WHERE shipment_id=$1', [shipment.id]);
+        await addScan(tx, shipment, sequence.next, 'CONFIRMED', shipment.details.from.district, now, now, 'marketly');
+        return { awb: shipment.awb, status: 'CONFIRMED' };
+      });
+    }
 
     const references = { orderReference, sellerReference };
     let details = references;
@@ -124,7 +141,7 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
       const rate = saved ?? route.rates.find(option => option.service === 'standard');
       if (!rate) throw new HttpError(422, 'This parcel has no available rate.');
       details = {
-        ...references,
+        ...references, managedByMarketly: true,
         from: { pin: route.from.pin, district: route.from.district, state: route.from.state },
         to: { pin: route.to.pin, district: route.to.district, state: route.to.state },
         recipientName: clean(booking.recipientName),
@@ -172,6 +189,14 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
 
   return {
     ...ops, book, syncMarketlyShipment,
+    async marketlyPackingLabel(orderReference, sellerReference) {
+      const { rows: [shipment] } = await db.query(
+        "SELECT awb, status, details FROM shipments WHERE marketly_order_reference=$1 AND details->>'sellerReference'=$2",
+        [orderReference, sellerReference]);
+      if (!shipment?.awb || ['NEW', 'CANCELLED'].includes(shipment.status)) throw new HttpError(409, 'Shipping label is unavailable.');
+      const { routingCode, service, payment, recipientName, maskedPhone, destinationAddress, originAddress, from, to } = shipment.details;
+      return { awb: shipment.awb, sellerReference, routingCode, service, payment, recipientName, maskedPhone, destinationAddress, originAddress, from, to };
+    },
     async demoCart(input) {
       const cartReference = clean(input.orderReference);
       if (!cartReference) throw new HttpError(422, 'Enter a cart reference.');

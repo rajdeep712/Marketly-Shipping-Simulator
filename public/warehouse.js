@@ -1,9 +1,12 @@
 export function warehouseControls(shipment, esc) {
   const { awb, status, details: d } = shipment;
   if (!d.warehouse) return '';
+  if (d.managedByMarketly && ['NEW', 'CONFIRMED'].includes(status)) {
+    return '<p class="muted">Packing and shipping labels are managed in Marketly.</p>';
+  }
   const field = (name, label, value = '') => `<label>${label}<input name="${name}" value="${esc(value)}" autocomplete="off" required></label>`;
   const action = (name, label, fields = '') => `<form data-warehouse="${name}" data-awb="${esc(awb)}">${fields}<button class="secondary">${label}</button></form>`;
-  const lines = d.lines.slice().sort((a,b) => a.bin.localeCompare(b.bin) || a.sku.localeCompare(b.sku));
+  const lines = d.lines.slice().sort((a,b) => (a.bin ?? '').localeCompare(b.bin ?? '') || a.sku.localeCompare(b.sku));
   const rows = lines.map(line => `<li>${esc(line.bin)} · <b>${esc(line.sku)}</b> (${esc(line.variant)}) · ${line.scanned}/${line.quantity} scanned · ${line.stock} demo stock</li>`).join('');
   const canPrint = !['NEW','CONFIRMED','PACKING','CANCELLED'].includes(status);
   let controls = '';
