@@ -186,13 +186,20 @@ test('Marketly order sync is idempotent and cancellation is terminal', async () 
     assert.equal((await label.json()).awb, created.awb);
     assert.equal((await shipping.get(created.awb)).status, 'CONFIRMED');
 
+    const packing = { orderReference: accept.orderReference, status: 'PACKING', bagSerial: 'BAG-0123456789ABCDEF' };
+    const ready = { ...packing, status: 'READY_TO_SHIP' };
+    assert.deepEqual(await (await sync(packing)).json(), { awb: created.awb, status: 'PACKING' });
+    assert.deepEqual(await (await sync(ready)).json(), { awb: created.awb, status: 'READY_TO_SHIP' });
+    assert.deepEqual(await (await sync(packing)).json(), { awb: created.awb, status: 'READY_TO_SHIP' });
+    assert.equal((await shipping.get(created.awb)).details.lines[0].scanned, 1);
+
     const cancel = { orderReference: accept.orderReference, status: 'CANCELLED' };
     const expected = { awb: created.awb, status: 'CANCELLED' };
     assert.deepEqual(await (await sync(cancel)).json(), expected);
     assert.deepEqual(await (await sync(cancel)).json(), expected);
     assert.deepEqual(await (await sync(accept)).json(), expected);
     assert.equal(await shipping.runDue(new Date('2027-01-15T00:00:00Z')), 0);
-    assert.deepEqual((await shipping.get(created.awb)).scans.map(scan => scan.status), ['NEW', 'CONFIRMED', 'CANCELLED']);
+    assert.deepEqual((await shipping.get(created.awb)).scans.map(scan => scan.status), ['NEW', 'CONFIRMED', 'PACKING', 'READY_TO_SHIP', 'CANCELLED']);
     assert.equal((await shipping.list('', 'CANCELLED')).rows.length, 2);
   } finally {
     await web.stop();

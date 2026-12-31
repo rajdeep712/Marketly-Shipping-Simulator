@@ -1,7 +1,7 @@
 export function warehouseControls(shipment, esc) {
   const { awb, status, details: d } = shipment;
   if (!d.warehouse) return '';
-  if (d.managedByMarketly && ['NEW', 'CONFIRMED'].includes(status)) {
+  if (d.managedByMarketly && ['NEW', 'CONFIRMED', 'PACKING'].includes(status)) {
     return '<p class="muted">Packing and shipping labels are managed in Marketly.</p>';
   }
   const field = (name, label, value = '') => `<label>${label}<input name="${name}" value="${esc(value)}" autocomplete="off" required></label>`;

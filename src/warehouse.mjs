@@ -67,10 +67,12 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
             break;
           }
           case 'pick':
+            check(!d.managedByMarketly, 'Packing is managed in Marketly.');
             expect('CONFIRMED');
             event = 'PACKING';
             break;
           case 'sku': {
+            check(!d.managedByMarketly, 'Packing scans are managed in Marketly.');
             expect('PACKING');
             const scan = normalized(payload.code);
             const line = d.lines.find(item => [item.sku, item.ean].includes(scan));
@@ -79,6 +81,7 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
             break;
           }
           case 'pack': {
+            check(!d.managedByMarketly, 'Generate this shipping label in Marketly.');
             expect('PACKING');
             check(d.lines.every(line => line.scanned === line.quantity), 'Scan every ordered unit before generating a label.');
             const { bag, seal } = { bag: normalized(payload.bag), seal: normalized(payload.seal) };
