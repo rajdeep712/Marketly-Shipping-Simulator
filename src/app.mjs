@@ -64,6 +64,14 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     if (typeof orderReference !== 'string' || typeof sellerReference !== 'string') throw new HttpError(422, 'Order and seller are required.');
     res.set('Cache-Control', 'no-store').json(await shipping.marketlyPackingLabel(orderReference, sellerReference));
   });
+  app.put('/api/marketly/manifests', marketlyAuth, express.json({ limit: '16kb' }), async (req, res) => {
+    const { manifestId, sellerReference, awbs } = req.body ?? {};
+    if (typeof manifestId !== 'string' || !/^MKM[A-F0-9]{12}$/.test(manifestId)
+        || typeof sellerReference !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(sellerReference)) {
+      throw new HttpError(422, 'Enter a valid Marketly manifest and seller reference.');
+    }
+    res.set('Cache-Control', 'no-store').json(await shipping.manifest(awbs, new Date(), { id: manifestId, sellerReference }));
+  });
   app.put('/api/marketly/shipments', marketlyAuth, express.json({ limit: '128kb' }), async (req, res) => {
     if (!req.is('application/json')) throw new HttpError(415, 'Send an application/json request.');
     res.set('Cache-Control', 'no-store').json(await shipping.syncMarketlyShipment(req.body ?? {}));

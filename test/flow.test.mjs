@@ -192,6 +192,17 @@ test('Marketly order sync is idempotent and cancellation is terminal', async () 
     assert.deepEqual(await (await sync(ready)).json(), { awb: created.awb, status: 'READY_TO_SHIP' });
     assert.deepEqual(await (await sync(packing)).json(), { awb: created.awb, status: 'READY_TO_SHIP' });
     assert.equal((await shipping.get(created.awb)).details.lines[0].scanned, 1);
+    const manifestId = 'MKM0123456789AB';
+    const syncManifest = (sellerReference = 'SELLER-1') => fetch(web.url + '/api/marketly/manifests', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ manifestId, sellerReference, awbs: [created.awb] })
+    });
+    await assert.rejects(shipping.manifest([created.awb]), { status: 409 });
+    assert.equal((await syncManifest('OTHER-STORE')).status, 409);
+    assert.deepEqual(await (await syncManifest()).json(), { id: manifestId, awbs: [created.awb] });
+    assert.deepEqual(await (await syncManifest()).json(), { id: manifestId, awbs: [created.awb] });
+    assert.equal((await shipping.get(created.awb)).status, 'MANIFESTED');
+    assert.equal((await shipping.get(created.awb)).scans.filter(scan => scan.status === 'MANIFESTED').length, 1);
 
     const cancel = { orderReference: accept.orderReference, status: 'CANCELLED' };
     const expected = { awb: created.awb, status: 'CANCELLED' };
@@ -199,7 +210,7 @@ test('Marketly order sync is idempotent and cancellation is terminal', async () 
     assert.deepEqual(await (await sync(cancel)).json(), expected);
     assert.deepEqual(await (await sync(accept)).json(), expected);
     assert.equal(await shipping.runDue(new Date('2027-01-15T00:00:00Z')), 0);
-    assert.deepEqual((await shipping.get(created.awb)).scans.map(scan => scan.status), ['NEW', 'CONFIRMED', 'PACKING', 'READY_TO_SHIP', 'CANCELLED']);
+    assert.deepEqual((await shipping.get(created.awb)).scans.map(scan => scan.status), ['NEW', 'CONFIRMED', 'PACKING', 'READY_TO_SHIP', 'MANIFESTED', 'CANCELLED']);
     assert.equal((await shipping.list('', 'CANCELLED')).rows.length, 2);
   } finally {
     await web.stop();

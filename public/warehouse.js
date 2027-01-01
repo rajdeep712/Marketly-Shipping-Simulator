@@ -16,7 +16,7 @@ export function warehouseControls(shipment, esc) {
   if (status === 'CONFIRMED') controls = action('pick', 'Start packing');
   if (status === 'PACKING') controls = action('sku', 'Verify SKU scan', field('code', 'Scan EAN/UPC or SKU'))
     + action('pack', 'Generate label', field('bag', 'Scan tamper-evident bag') + field('seal', 'Scan security seal'));
-  if (status === 'READY_TO_SHIP') controls = action('manifest', 'Generate batch manifest', field('awbs', 'AWBs from this seller and service', awb));
+  if (status === 'READY_TO_SHIP' && !d.managedByMarketly) controls = action('manifest', 'Generate batch manifest', field('awbs', 'AWBs from this seller and service', awb));
   if (status === 'MANIFESTED') controls = action('scan-out', 'Verify parcel handover', field('code', 'Scan parcel AWB'))
     + action('pickup', 'Confirm pickup', field('pin', 'Pickup OTP'));
   if (status === 'OUT_FOR_DELIVERY') controls = action('failed', 'Record failed delivery', field('reason', 'Reason'));

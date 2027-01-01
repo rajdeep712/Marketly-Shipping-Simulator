@@ -146,17 +146,29 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
       });
     },
 
-    async manifest(awbs, now = new Date()) {
+    async manifest(awbs, now = new Date(), marketly) {
       check(Array.isArray(awbs) && awbs.length > 0 && awbs.length <= 100 && new Set(awbs).size === awbs.length
         && awbs.every(awb => typeof awb === 'string' && /^MKS[A-F0-9]{12}$/.test(awb)), 'Choose up to 100 distinct parcel AWBs.', 422);
       return db.transaction(async tx => {
         const { rows } = await tx.query('SELECT * FROM shipments WHERE awb=ANY($1::text[]) ORDER BY awb FOR UPDATE', [awbs]);
         const first = rows[0]?.details;
-        check(rows.length === awbs.length && rows.every(row => row.status === 'READY_TO_SHIP'
+        const id = marketly?.id ?? code('MKM');
+        const belongs = row => marketly
+          ? Boolean(row.marketly_order_reference) && row.details.sellerReference === marketly.sellerReference
+          : !row.marketly_order_reference;
+        check(rows.length === awbs.length && rows.every(row => belongs(row)
+          && (row.details.manifestId === id || (row.status === 'READY_TO_SHIP' && !row.details.manifestId))
           && row.details.service === first.service && row.details.from.pin === first.from.pin
           && row.details.sellerReference === first.sellerReference), 'Use ready parcels from the same seller, pickup PIN, and service.');
-        const id = code('MKM');
+        if (marketly) {
+          await tx.query('INSERT INTO marketly_manifests (id, seller_reference, awbs) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING',
+            [id, marketly.sellerReference, awbs]);
+          const { rows: [header] } = await tx.query('SELECT seller_reference, awbs FROM marketly_manifests WHERE id=$1 FOR UPDATE', [id]);
+          check(header.seller_reference === marketly.sellerReference && awbs.every(awb => header.awbs.includes(awb)),
+            'This manifest ID already belongs to a different batch.');
+        }
         for (const shipment of rows) {
+          if (shipment.details.manifestId === id) continue;
           shipment.details.manifestId = id;
           shipment.status = 'MANIFESTED';
           await record(tx, shipment, 'MANIFESTED', now);
@@ -169,13 +181,16 @@ export function warehouse(db, addScan, pickupCode, quoteRoute) {
     async getManifest(id) {
       const { rows } = await db.query("SELECT awb, status, details FROM shipments WHERE details->>'manifestId'=$1 ORDER BY awb", [id]);
       check(rows.length, 'Manifest not found.', 404);
-      return { id, awbs: rows.map(row => row.awb), pickupCode: rows.every(row => row.status === 'MANIFESTED') ? pickupCode(id) : null };
+      const active = rows.filter(row => row.status !== 'CANCELLED');
+      return { id, awbs: active.map(row => row.awb),
+        cancelledAwbs: rows.filter(row => row.status === 'CANCELLED').map(row => row.awb),
+        pickupCode: active.length && active.every(row => row.status === 'MANIFESTED') ? pickupCode(id) : null };
     },
 
     async pickup(id, supplied, now = new Date()) {
       check(typeof supplied === 'string' && /^\d{4}$/.test(supplied), 'Enter the four-digit pickup OTP.', 422);
       const result = await db.transaction(async tx => {
-        const { rows } = await tx.query("SELECT * FROM shipments WHERE details->>'manifestId'=$1 ORDER BY awb FOR UPDATE", [id]);
+        const { rows } = await tx.query("SELECT * FROM shipments WHERE details->>'manifestId'=$1 AND status <> 'CANCELLED' ORDER BY awb FOR UPDATE", [id]);
         check(rows.length && rows.every(row => row.status === 'MANIFESTED' && row.details.scanOutAt), 'Scan all parcels on this manifest before pickup.');
         const lock = rows[0].details.pickupLock;
         if (lock && new Date(lock) > now) return 429;
