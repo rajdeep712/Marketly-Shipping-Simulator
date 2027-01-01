@@ -134,3 +134,8 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 650; }
 .document-print { page: warehouse-document; }
 @page warehouse-document { size: A4; margin: 14mm; }
 @media print { .screen-only { display:none; } .document-print { width:100%; max-width:none; padding:0; } .document-print .panel { border:0; } }
+
+.agent-page [hidden] { display: none !important; }
+.agent-page #pickup button { margin: 6px 4px 6px 0; }
+.agent-page #agent { overflow-wrap: anywhere; }
+.agent-page #status { margin-top: 12px; }

@@ -64,3 +64,22 @@ Authenticated `POST /api/quotes` accepts `originPin`, `destinationPin`, and `wei
 ## Verification
 
 Run `npm test` for the quote, shipment, durable checkpoint, QR label, webhook, and PIN delivery checks.
+
+## Marketly pickup agents
+
+Create a separate pickup agent account from a trusted shell connected to the simulator database. Set `PICKUP_AGENT_PASSWORD` in that shell for the command only and clear it afterward. The password must have 12–200 characters.
+
+```sh
+node --env-file-if-exists=.env scripts/pickup-agent.mjs set pickup.01 "Pickup Agent"
+node --env-file-if-exists=.env scripts/pickup-agent.mjs disable pickup.01
+```
+
+Running `set` again updates the account and invalidates its existing sessions. The agent signs in on `/agent`. When the seller hands over the bags, the agent scans the QR shown next to the manifest ID in Marketly. The QR is valid for three minutes. The agent reviews the manifest ID and bag count, then confirms pickup before it expires. Generating a new QR replaces the previous one. Confirmation records pickup for all active bags in that manifest and starts their simulated tracking timelines. The Marketly backend reads the receipt with the existing simulator URL and service token. The agent credentials are separate from the simulator operator password.
+
+## Deploy the checkpoint worker on Render
+
+Run the simulator web service as before, with `RUN_BACKGROUND_WORKER=false` whenever you run a dedicated worker. Create a Render Background Worker from the same repository and branch. For the Docker runtime use Docker Command `npm run worker`. For Node use Build Command `npm ci` and Start Command `npm run worker`.
+
+Give web and worker the same PostgreSQL `DATABASE_URL`, `APP_SECRET`, `WEBHOOK_URL`, and `WEBHOOK_SECRET`. Set `WEBHOOK_URL` to the HTTPS Marketly backend endpoint `/api/webhooks/shipping` and set the matching `SHIPPING_SIMULATOR_WEBHOOK_SECRET` in Marketly. The external webhook sends only Marketly Origin Hub arrival and Out for delivery updates. The web service additionally keeps its existing `OPERATOR_PASSWORD`, `PUBLIC_BASE_URL`, and `SHIPPING_SIMULATOR_API_TOKEN`. The worker requires no operator password or public endpoint.
+
+Check that the worker logs `Shipping checkpoint worker running.` and use the simulator desk to inspect scheduled and recorded scans. Marketly seller tracking shows only recorded events. The detailed route is generated at new handovers. Older shipments retain existing schedules.

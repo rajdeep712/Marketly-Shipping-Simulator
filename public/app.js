@@ -6,7 +6,7 @@ const labels = {
   NEW: 'New', CONFIRMED: 'Confirmed', PACKING: 'Packing', READY_TO_SHIP: 'Ready to ship', MANIFESTED: 'Manifested',
   MOTHER_HUB: 'Mother hub', DELIVERY_FAILED: 'Delivery failed', RTO: 'RTO', RETURN_REQUESTED: 'Return requested',
   RETURN_AT_ORIGIN: 'Return at origin', RETURNED: 'Returned', CANCELLED: 'Cancelled',
-  BOOKED: 'Booked', PICKED_UP: 'Picked up', ORIGIN_HUB: 'Origin hub', LINEHAUL: 'In transit',
+  BOOKED: 'Booked', PICKED_UP: 'Picked up', ORIGIN_HUB: 'Origin hub', LINEHAUL: 'In transit', IN_TRANSIT: 'In transit',
   DESTINATION_HUB: 'Destination hub', OUT_FOR_DELIVERY: 'Out for delivery', DELIVERED: 'Delivered'
 };
 const formatDate = new Intl.DateTimeFormat('en-IN', {
@@ -76,6 +76,7 @@ function showLogin() {
     <p class="eyebrow">Courier sandbox</p><h1>Operator sign-in</h1>
     <form id="login"><label>Operator password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="notice" role="status" hidden></p><button class="primary">Sign in</button></form>
+    <p class="quick-links"><a href="/agent">Pickup agent sign-in</a></p>
   </section></main>`, '', false);
   document.querySelector('#login').addEventListener('submit', async event => {
     event.preventDefault();
@@ -162,7 +163,7 @@ async function dashboard(directorySize) {
       if (current !== refreshId) return;
       notice(errorBox, '');
       const counts = Object.fromEntries(totals.map(item => [item.status, item.count]));
-      const inTransit = ['PICKED_UP', 'ORIGIN_HUB', 'LINEHAUL', 'MOTHER_HUB', 'DESTINATION_HUB']
+      const inTransit = ['PICKED_UP', 'ORIGIN_HUB', 'LINEHAUL', 'IN_TRANSIT', 'MOTHER_HUB', 'DESTINATION_HUB']
         .reduce((sum, status) => sum + (counts[status] || 0), 0);
       document.querySelector('#metrics').innerHTML = [
         ['Total shipments', totals.reduce((sum, item) => sum + item.count, 0)],
@@ -313,7 +314,7 @@ function shipmentDetail({ awb, status, details, recipient_token: token, scans })
     <h3>Tracking timeline</h3>
     <ol class="timeline">${scans.slice().reverse().map(scan => `
       <li class="${scan.occurred_at ? 'recorded' : ''}">
-        <strong>${esc(labels[scan.status])}</strong><span>${esc(scan.location)}</span>
+        <strong>${esc(labels[scan.status] || scan.status)}${scan.activity ? ' · ' + esc(scan.activity === 'ARRIVED' ? 'Arrived' : scan.activity === 'DISPATCHED' ? 'Dispatched' : 'En route') : ''}</strong><span>${esc(scan.location)}</span>
         <small>${scan.occurred_at ? '' : 'Scheduled · '}${time(scan.occurred_at || scan.due_at)}</small>
         ${scan.webhook_attempts === null ? '' : `<small class="${scan.webhook_error ? 'webhook-error' : ''}">Webhook · ${scan.webhook_sent_at
           ? 'sent' : scan.webhook_error ? (scan.webhook_attempts >= 10 ? 'failed · ' : 'retry · ') + esc(scan.webhook_error) : 'queued'}</small>`}

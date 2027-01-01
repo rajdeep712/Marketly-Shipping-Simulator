@@ -20,7 +20,8 @@ function roadWaypoints(from, to) {
 export function createRoadDistance({
   baseUrl = process.env.OSRM_BASE_URL || PUBLIC_OSRM,
   fetchRoute = globalThis.fetch,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  includeGeometry = false
 } = {}) {
   const base = new URL(baseUrl);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
@@ -43,7 +44,7 @@ export function createRoadDistance({
     }
     try {
       const pair = roadWaypoints(from, to).map(({ longitude, latitude }) => longitude + ',' + latitude).join(';');
-      const response = await fetchRoute(prefix + '/route/v1/driving/' + pair + '?overview=false&steps=false', {
+      const response = await fetchRoute(prefix + '/route/v1/driving/' + pair + (includeGeometry ? '?overview=full&geometries=geojson&steps=false' : '?overview=false&steps=false'), {
         signal: AbortSignal.timeout(timeoutMs),
         headers: { 'User-Agent': 'Marketly Shipping Simulator (non-commercial demo)' }
       });
@@ -57,7 +58,7 @@ export function createRoadDistance({
       if (!response.ok || body.code !== 'Ok' || !Number.isFinite(distance) || distance < 0) {
         return { reason: 'ROUTING_UNAVAILABLE' };
       }
-      return { km: distance / 1000 };
+      return { km: distance / 1000, ...(includeGeometry ? { coordinates: body.routes[0].geometry?.coordinates } : {}) };
     } catch {
       return { reason: 'ROUTING_UNAVAILABLE' };
     }

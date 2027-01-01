@@ -33,7 +33,7 @@ const demoHookSecret = !env.WEBHOOK_URL && env.DEMO_WEBHOOK_RECEIVER !== 'false'
   ? sign(env.APP_SECRET, 'local-demo-webhook') : undefined;
 const hookUrl = env.WEBHOOK_URL || (demoHookSecret && 'http://127.0.0.1:' + port + '/hooks/demo-shipping');
 const hookSecret = env.WEBHOOK_SECRET || demoHookSecret;
-const shipping = createShipping(db, { secret: env.APP_SECRET, webhookEnabled: Boolean(hookUrl) });
+const shipping = createShipping(db, { secret: env.APP_SECRET, webhookEnabled: Boolean(hookUrl), marketlyWebhookOnly: Boolean(env.WEBHOOK_URL) && env.MARKETLY_WEBHOOK_ONLY !== 'false' });
 const app = makeApp({ db, shipping, secret: env.APP_SECRET, password: env.OPERATOR_PASSWORD, baseUrl: publicUrl.origin, demoHookSecret });
 const server = app.listen(port, '0.0.0.0', () => console.log('Courier simulator listening on port ' + port));
 
@@ -52,8 +52,8 @@ function tick() {
     pending = work().catch(error => console.error('Simulator worker:', error.message)).finally(() => { pending = null; });
   }
 }
-const timer = setInterval(tick, 1000);
-tick();
+const timer = env.RUN_BACKGROUND_WORKER !== 'false' ? setInterval(tick, 1000) : null;
+if (timer) tick();
 
 async function stop() {
   if (stopping) return;

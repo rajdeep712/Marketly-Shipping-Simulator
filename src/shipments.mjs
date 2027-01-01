@@ -10,7 +10,7 @@ const equal = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a),
 const clean = (value, max = 120) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 export const sign = (secret, message) => createHmac('sha256', secret).update(message).digest('hex');
 
-export function createShipping(db, { secret, webhookEnabled = false, quoteRoute = quote }) {
+export function createShipping(db, { secret, webhookEnabled = false, marketlyWebhookOnly = false, quoteRoute = quote }) {
   function pin(id) {
     const digits = BigInt('0x' + sign(secret, 'delivery-pin:' + id));
     return String(digits % 1000000n).padStart(6, '0');
@@ -18,6 +18,9 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
 
   async function emit(tx, shipment, scan) {
     if (!webhookEnabled) return;
+    if (shipment.marketly_order_reference) {
+      if (scan.status !== 'OUT_FOR_DELIVERY' && !(scan.status === 'ORIGIN_HUB' && scan.activity !== 'DISPATCHED')) return;
+    } else if (marketlyWebhookOnly) return;
     const event = {
       eventId: scan.id,
       eventType: 'shipment.' + scan.status.toLowerCase(),
@@ -36,11 +39,11 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
     await tx.query('INSERT INTO webhook_outbox (event_id, body) VALUES ($1, $2)', [scan.id, JSON.stringify(event)]);
   }
 
-  async function addScan(tx, shipment, sequence, status, location, dueAt, occurredAt, source) {
+  async function addScan(tx, shipment, sequence, status, location, dueAt, occurredAt, source, activity = null) {
     const { rows: [scan] } = await tx.query(`
-      INSERT INTO scans (id, shipment_id, sequence, status, location, due_at, occurred_at, source)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *
-    `, [identifier(), shipment.id, sequence, status, location, dueAt, occurredAt, source]);
+      INSERT INTO scans (id, shipment_id, sequence, status, location, due_at, occurred_at, source, activity)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *
+    `, [identifier(), shipment.id, sequence, status, location, dueAt, occurredAt, source, activity]);
     if (occurredAt) await emit(tx, shipment, scan);
   }
 
@@ -253,13 +256,24 @@ export function createShipping(db, { secret, webhookEnabled = false, quoteRoute 
       const shipment = found.rows[0];
       if (!shipment) throw new HttpError(404, 'Shipment not found.');
       const { rows: scans } = await db.query(`
-        SELECT s.status, s.location, s.sequence, s.due_at, s.occurred_at, s.source,
+        SELECT s.status, s.location, s.sequence, s.due_at, s.occurred_at, s.source, s.activity,
           w.attempts AS webhook_attempts, w.sent_at AS webhook_sent_at, w.last_error AS webhook_error
         FROM scans s LEFT JOIN webhook_outbox w ON w.event_id = s.id
         WHERE s.shipment_id = $1 ORDER BY s.sequence
       `, [shipment.id]);
       const { id, ...view } = shipment;
       return { ...view, scans };
+    },
+
+    async marketlyTracking(awb, sellerReference) {
+      const { rows: [shipment] } = await db.query(
+        "SELECT id, awb, status FROM shipments WHERE awb=$1 AND marketly_order_reference IS NOT NULL AND details->>'sellerReference'=$2",
+        [awb, sellerReference]);
+      if (!shipment) throw new HttpError(404, 'Shipment not found.');
+      const { rows } = await db.query(
+        `SELECT sequence, status, location, activity, occurred_at AS "occurredAt" FROM scans WHERE shipment_id=$1 AND occurred_at IS NOT NULL AND status=ANY($2::text[]) ORDER BY sequence DESC`,
+        [shipment.id, ['PICKED_UP','ORIGIN_HUB','IN_TRANSIT','LINEHAUL','MOTHER_HUB','DESTINATION_HUB','OUT_FOR_DELIVERY']]);
+      return { awb: shipment.awb, status: shipment.status, events: rows };
     },
 
     async recipient(token) {

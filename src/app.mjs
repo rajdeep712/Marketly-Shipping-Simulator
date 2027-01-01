@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import bwipjs from 'bwip-js';
 import { HttpError, directorySize, pincode, quote } from './lanes.mjs';
 import { sign } from './shipments.mjs';
+import { installPickupAgents } from './pickup-agents.mjs';
 
 const assets = fileURLToPath(new URL('../public/', import.meta.url));
 const scanner = fileURLToPath(new URL('../node_modules/@zxing/browser/umd/zxing-browser.min.js', import.meta.url));
@@ -59,10 +60,26 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     }
     next();
   };
+  app.get('/api/marketly/shipments/:awb/tracking', marketlyAuth, async (req, res) => {
+    const { sellerReference } = req.query;
+    if (typeof sellerReference !== 'string' || !/^MKS[A-F0-9]{12}$/.test(req.params.awb)) throw new HttpError(422, 'Enter a valid shipment and seller.');
+    res.set('Cache-Control', 'no-store').json(await shipping.marketlyTracking(req.params.awb, sellerReference));
+  });
   app.get('/api/marketly/packing-label', marketlyAuth, async (req, res) => {
     const { orderReference, sellerReference } = req.query;
     if (typeof orderReference !== 'string' || typeof sellerReference !== 'string') throw new HttpError(422, 'Order and seller are required.');
     res.set('Cache-Control', 'no-store').json(await shipping.marketlyPackingLabel(orderReference, sellerReference));
+  });
+  app.get('/api/marketly/manifests/:id/pickup', marketlyAuth, async (req, res) => {
+    const { sellerReference } = req.query;
+    if (typeof sellerReference !== 'string') throw new HttpError(422, 'Seller reference is required.');
+    const receipt = await shipping.marketlyPickupStatus(req.params.id, sellerReference);
+    res.set('Cache-Control', 'no-store').json({ receipt });
+  });
+  app.post('/api/marketly/manifests/:id/pickup-qr', marketlyAuth, express.json({ limit: '2kb' }), async (req, res) => {
+    const { sellerReference } = req.body ?? {};
+    if (typeof sellerReference !== 'string') throw new HttpError(422, 'Seller reference is required.');
+    res.set('Cache-Control', 'no-store').json(await shipping.issueAgentPickupQr(req.params.id, sellerReference));
   });
   app.put('/api/marketly/manifests', marketlyAuth, express.json({ limit: '16kb' }), async (req, res) => {
     const { manifestId, sellerReference, awbs } = req.body ?? {};
@@ -191,8 +208,10 @@ export function makeApp({ shipping, db, password, secret, baseUrl, demoHookSecre
     res.type('png').send(await bwipjs.toBuffer({ bcid: 'code128', text: value, scale: 3, height: 16, paddingwidth: 10 }));
   });
 
+  installPickupAgents(app, { db, shipping, secure });
   app.get('/vendor/zxing.js', (req, res) => res.sendFile(scanner));
   app.use(express.static(assets, { index: false }));
+  app.get('/agent', (_req, res) => res.set('Cache-Control', 'no-store').sendFile(assets + 'agent.html'));
   app.get(['/', '/scan', '/label/:awb', '/recipient/:token', '/manifest/:id', '/invoice/:awb', '/pick-list'], (req, res) => {
     res.set('Cache-Control', 'no-store').sendFile(assets + 'index.html');
   });

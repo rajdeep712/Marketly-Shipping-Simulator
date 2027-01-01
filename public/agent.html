@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Marketly Pickup</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/vendor/zxing.js" defer></script>
+<script src="/agent.js" defer></script>
+</head>
+<body><main class="narrow"><div class="panel scan-page agent-page">
+<h1>Marketly Pickup</h1>
+<form id="login" hidden>
+<label>Username <input name="username" autocomplete="username" autocapitalize="none" required></label>
+<label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+<button type="submit">Sign in</button>
+</form>
+<section id="pickup" hidden>
+<p id="agent"></p>
+<p>Ask the seller to open the manifest’s handover QR. Scan it when you have the bags.</p>
+<button id="scan">Scan manifest QR</button>
+<button id="stop" hidden>Stop camera</button>
+<button id="logout">Sign out</button>
+<video id="preview" autoplay muted playsinline hidden></video>
+<div id="review" hidden>
+<h2>Check the manifest</h2>
+<p id="manifest-summary"></p>
+<p>Confirm only after the seller has handed you this batch.</p>
+<button id="confirm" class="primary">Confirm pickup</button>
+<button id="rescan">Scan a different manifest</button>
+</div>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+</div></main></body></html>

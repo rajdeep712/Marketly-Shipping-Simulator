@@ -24,6 +24,21 @@ CREATE TABLE IF NOT EXISTS marketly_manifests (
   seller_reference TEXT NOT NULL,
   awbs TEXT[] NOT NULL
 );
+ALTER TABLE marketly_manifests ADD COLUMN IF NOT EXISTS pickup_receipt JSONB;
+ALTER TABLE marketly_manifests ADD COLUMN IF NOT EXISTS pickup_qr_hash TEXT;
+ALTER TABLE marketly_manifests ADD COLUMN IF NOT EXISTS pickup_qr_expires_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS pickup_agents (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS pickup_agent_sessions (
+  token_hash TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES pickup_agents(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL
+);
 CREATE TABLE IF NOT EXISTS warehouse_tags (id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL REFERENCES shipments(id));
 CREATE TABLE IF NOT EXISTS webhook_inbox (id TEXT PRIMARY KEY, body JSONB NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS scans (
@@ -37,6 +52,7 @@ CREATE TABLE IF NOT EXISTS scans (
   source TEXT NOT NULL,
   UNIQUE (shipment_id, sequence)
 );
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS activity TEXT;
 CREATE INDEX IF NOT EXISTS scans_due ON scans (due_at) WHERE occurred_at IS NULL;
 CREATE TABLE IF NOT EXISTS webhook_outbox (
   event_id TEXT PRIMARY KEY REFERENCES scans(id),
